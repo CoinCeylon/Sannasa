@@ -6,7 +6,7 @@ export function renderSannasaPortalHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sannasa (සන්නස) — Issuer &amp; Holder Portal</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1120px; margin: 0 auto; padding: 24px; color: #1a1a1a; background: #fafafa; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1140px; margin: 0 auto; padding: 24px; color: #1a1a1a; background: #fafafa; }
     header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
     .tabs button { padding: 8px 14px; border: 1px solid #ccc; background: #fff; border-radius: 6px; cursor: pointer; font-weight: 600; }
     .tabs button.active { background: #1e293b; color: #fff; border-color: #1e293b; }
@@ -46,14 +46,14 @@ export function renderSannasaPortalHtml(): string {
 
   <div id="issuerSection">
     <form id="clerkForm" class="card" onsubmit="handleDraftBatch(event)">
-      <h2>Bulk CSV / Batch Draft (Clerk)</h2>
+      <h2>Bulk CSV / API Batch Ingestion (Clerk)</h2>
       <label>
-        Batch Code
-        <input type="text" id="batchCode" value="BATCH-2026-Q4-01" />
+        Upload CSV File (Optional)
+        <input type="file" id="csvFile" accept=".csv,text/csv" onchange="loadCsvFile(event)" />
       </label>
       <label>
-        Optional Verified Identifier Lookup (In-Memory Only &mdash; Never Stored in Browser)
-        <input type="password" id="ephemeralId" autocomplete="off" placeholder="NIC/Passport transient lookup (cleared on submit)" />
+        Optional Verified Identifier Input (In-Memory Only &mdash; Never Persisted to Browser Storage)
+        <input type="password" id="ephemeralId" autocomplete="off" placeholder="Raw NIC/Passport is cleared immediately and never stored" />
       </label>
       <label>
         Batch CSV Payload (mapped to <code>subject_uuid</code> &amp; <code>id_commitment</code>)
@@ -61,20 +61,20 @@ export function renderSannasaPortalHtml(): string {
 subj-lk-001,commit:9f86d081884c7d659a2feaa0c55ad015,NATIONAL_EXAM_RESULT,{"subject":"GCE A/L ICT","grade":"A","year":"2026"}
 subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree":"BSc Computer Science","honours":"First Class","year":"2026"}</textarea>
       </label>
-      <button type="submit" class="primary">Create DRAFT Batch</button>
+      <button type="submit" class="primary">Submit &amp; Create DRAFT Batch</button>
     </form>
 
     <div class="card">
-      <h2>Issuance Batches (Maker-Checker Workflow)</h2>
+      <h2>Issuance Batches (Server-Backed Maker-Checker Workflow)</h2>
       <table>
         <thead>
           <tr>
-            <th>Batch Code</th>
+            <th>Batch ID</th>
             <th>Status</th>
             <th>Maker</th>
             <th>Checker</th>
             <th>Items</th>
-            <th>Anchor</th>
+            <th>Anchor &amp; Merkle Root</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -93,8 +93,8 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
         <input type="text" id="revocationReason" value="Clerical grade update" />
       </label>
       <label>
-        Replacement Grade / Claim Value
-        <input type="text" id="replacementGrade" value="A+" />
+        Replacement Claim Update (JSON)
+        <input type="text" id="replacementClaimsJson" value='{"grade":"A+"}' />
       </label>
       <button type="submit" class="primary">Revoke &amp; Re-issue Replacement</button>
     </form>
@@ -114,44 +114,15 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
   <script>
     let roleView = "CLERK";
     let actorId = "clerk-colombo-01";
+    let state = { batches: [], certificates: [], disclosureRequests: [] };
 
-    const state = {
-      batches: [
-        {
-          id: "batch-1001",
-          batchCode: "BATCH-2026-EXAMS-01",
-          createdBy: "clerk-colombo-01",
-          approvedBy: null,
-          status: "DRAFT",
-          itemCount: 2,
-          merkleRoot: null,
-          cardanoTxHash: null
-        }
-      ],
-      credentials: [
-        {
-          certId: "cert-8801",
-          subjectUuid: "subj-lk-001",
-          idCommitment: "commit:9f86d081884c7d659a2feaa0c55ad015",
-          credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
-          status: "ACTIVE",
-          revocationReason: null,
-          supersededByCertId: null,
-          claims: { subject: "GCE A/L ICT", grade: "A", year: "2026" }
-        }
-      ],
-      disclosureRequests: [
-        {
-          id: "req-lace-01",
-          verifierName: "University Grants & Admissions Portal",
-          purpose: "Verify GCE A/L ICT grade claim via Midnight ZK proof",
-          certId: "cert-8801",
-          requestedClaims: ["subject", "grade"],
-          status: "PENDING"
-        }
-      ]
-    };
+    function getActorPayload() {
+      return {
+        id: actorId,
+        role: roleView === "HOLDER" ? "CLERK" : roleView,
+        institutionId: "inst-state-edu"
+      };
+    }
 
     function showBanner(type, msg) {
       const s = document.getElementById("statusBanner");
@@ -160,6 +131,22 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       e.style.display = "none";
       if (type === "status") { s.textContent = msg; s.style.display = "block"; }
       if (type === "error") { e.textContent = msg; e.style.display = "block"; }
+    }
+
+    async function refreshState() {
+      const res = await fetch("/api/state");
+      state = await res.json();
+      render();
+    }
+
+    function loadCsvFile(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        document.getElementById("csvInput").value = String(reader.result || "");
+      };
+      reader.readAsText(file);
     }
 
     function switchRole(nextRole) {
@@ -178,105 +165,125 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       render();
     }
 
-    function handleDraftBatch(e) {
+    async function handleDraftBatch(e) {
       e.preventDefault();
-      const lines = document.getElementById("csvInput").value.split("\\n").map(l => l.trim()).filter(Boolean);
-      if (lines.length < 2) {
-        return showBanner("error", "Provide a CSV header and at least one credential row.");
-      }
-      // Clear ephemeral raw NIC/Passport input immediately; never write to localStorage/sessionStorage
+      // Scrub raw identifier field immediately; never store in localStorage/sessionStorage
       document.getElementById("ephemeralId").value = "";
-      const code = document.getElementById("batchCode").value.trim() || "BATCH-DRAFT";
-      state.batches.unshift({
-        id: "batch-" + Date.now(),
-        batchCode: code,
-        createdBy: actorId,
-        approvedBy: null,
-        status: "DRAFT",
-        itemCount: lines.length - 1,
-        merkleRoot: null,
-        cardanoTxHash: null
+      const csvText = document.getElementById("csvInput").value;
+      const res = await fetch("/api/batches/draft-csv", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ actor: getActorPayload(), csvText })
       });
-      showBanner("status", "Drafted " + code + " (" + (lines.length - 1) + " items) as " + actorId + ".");
-      render();
+      const data = await res.json();
+      if (!res.ok) return showBanner("error", data.error || "Failed to create draft batch");
+      showBanner("status", "Created DRAFT batch " + data.batch.id + " (" + data.batch.items.length + " items).");
+      await refreshState();
     }
 
-    function approveBatch(batchId) {
-      const b = state.batches.find(x => x.id === batchId);
-      if (!b) return;
-      if (b.createdBy === actorId) {
-        return showBanner("error", "Maker-Checker violation: Approver cannot be the same actor who drafted the batch.");
-      }
-      b.status = "APPROVED";
-      b.approvedBy = actorId;
-      showBanner("status", "Approved batch " + b.batchCode + ".");
-      render();
-    }
-
-    function anchorBatch(batchId) {
-      const b = state.batches.find(x => x.id === batchId);
-      if (!b || b.status !== "APPROVED") return;
-      b.status = "ANCHORED";
-      b.merkleRoot = "merkle_" + batchId.slice(-6) + "_" + b.itemCount;
-      b.cardanoTxHash = "cardano_tx_" + Date.now().toString(16);
-      state.credentials.unshift({
-        certId: "cert-" + Math.floor(1000 + Math.random() * 9000),
-        subjectUuid: "subj-lk-001",
-        idCommitment: "commit:9f86d081884c7d659a2feaa0c55ad015",
-        credentialType: "DEGREE_ATTESTATION",
-        payloadHash: "sha256:" + Date.now().toString(16).padStart(64, "0").slice(0, 64),
-        status: "ACTIVE",
-        revocationReason: null,
-        supersededByCertId: null,
-        claims: { degree: "BSc Computer Science", batch: b.batchCode }
+    async function approveBatch(batchId) {
+      const res = await fetch("/api/batches/" + encodeURIComponent(batchId) + "/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ actor: getActorPayload() })
       });
-      showBanner("status", "Anchored " + b.batchCode + " on Cardano (" + b.cardanoTxHash + ").");
-      render();
+      const data = await res.json();
+      if (!res.ok) return showBanner("error", data.error || "Approval failed");
+      showBanner("status", "Approved batch " + batchId + ".");
+      await refreshState();
     }
 
-    function handleRevokeAndReissue(e) {
+    async function anchorBatch(batchId) {
+      const res = await fetch("/api/batches/" + encodeURIComponent(batchId) + "/anchor", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ actor: getActorPayload() })
+      });
+      const data = await res.json();
+      if (!res.ok) return showBanner("error", data.error || "Anchoring failed");
+      showBanner("status", "Signed & anchored batch " + batchId + " (Cardano Tx: " + data.batch.cardanoTxHash + ").");
+      await refreshState();
+    }
+
+    async function handleRevokeAndReissue(e) {
       e.preventDefault();
-      const targetId = document.getElementById("certSelect").value;
-      const reason = document.getElementById("revocationReason").value.trim();
-      const grade = document.getElementById("replacementGrade").value.trim() || "A+";
-      if (!reason) return showBanner("error", "A revocation reason is required.");
-      const existing = state.credentials.find(c => c.certId === targetId);
-      if (!existing) return;
-      const replacementId = "cert-" + Math.floor(1000 + Math.random() * 9000);
-      existing.status = "REVOKED";
-      existing.revocationReason = reason;
-      existing.supersededByCertId = replacementId;
-      state.credentials.unshift({
-        ...existing,
-        certId: replacementId,
-        status: "ACTIVE",
-        revocationReason: null,
-        supersededByCertId: null,
-        payloadHash: "sha256:" + replacementId.padEnd(64, "a"),
-        claims: { ...existing.claims, grade, supersedes: existing.certId }
+      const certId = document.getElementById("certSelect").value;
+      const revocationReason = document.getElementById("revocationReason").value;
+      let replacementClaims = {};
+      try {
+        replacementClaims = JSON.parse(document.getElementById("replacementClaimsJson").value || "{}");
+      } catch {
+        return showBanner("error", "Replacement claims must be valid JSON.");
+      }
+
+      const res = await fetch("/api/certificates/" + encodeURIComponent(certId) + "/revoke-reissue", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ actor: getActorPayload(), revocationReason, replacementClaims })
       });
-      showBanner("status", "Revoked " + existing.certId + " (superseded by " + replacementId + ").");
-      render();
+      const data = await res.json();
+      if (!res.ok) return showBanner("error", data.error || "Revoke & re-issue failed");
+      showBanner("status", "Revoked " + data.revokedCert.id + " -> superseded by " + data.replacementCert.id + ".");
+      await refreshState();
     }
 
-    function laceDecision(reqId, decision) {
+    async function laceDecision(reqId, decision) {
       const req = state.disclosureRequests.find(r => r.id === reqId);
-      if (!req) return;
-      req.status = decision;
-      showBanner("status", decision === "APPROVED" ? "Lace selective-disclosure proof authorized." : "Lace selective-disclosure request declined.");
-      render();
+      const cert = state.certificates.find(c => c.id === (req && req.certId)) || state.certificates[0];
+      let proofPayload = undefined;
+
+      if (decision === "APPROVED") {
+        const disclosedClaims = {};
+        if (req && cert && cert.claims) {
+          for (const key of req.requestedClaims) {
+            if (key in cert.claims) disclosedClaims[key] = cert.claims[key];
+          }
+        }
+        let provider = "local-fallback";
+        let proofHex = "zk_proof_" + Date.now().toString(16);
+        if (window.midnight && window.midnight.mnLace) {
+          provider = "mnLace";
+          try {
+            const walletApi = await window.midnight.mnLace.enable();
+            if (walletApi && typeof walletApi.state === "function") {
+              await walletApi.state();
+            }
+          } catch (err) {
+            return showBanner("error", "Lace wallet consent declined or unavailable.");
+          }
+        }
+        proofPayload = {
+          commitment: cert ? cert.idCommitment : "commit:unknown",
+          disclosedClaims,
+          proofHex,
+          provider,
+          timestamp: new Date().toISOString()
+        };
+      }
+
+      const res = await fetch("/api/disclosure-requests/" + encodeURIComponent(reqId) + "/respond", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision, proofPayload })
+      });
+      const data = await res.json();
+      if (!res.ok) return showBanner("error", data.error || "Failed to update consent");
+      showBanner("status", decision === "APPROVED" ? "Lace selective-disclosure proof generated & submitted." : "Selective-disclosure request declined.");
+      await refreshState();
     }
 
     function render() {
       const tbody = document.getElementById("batchesBody");
-      tbody.innerHTML = state.batches.map(b => \`
+      tbody.innerHTML = (state.batches || []).map(b => \`
         <tr>
-          <td><strong>\${b.batchCode}</strong><br/><code>\${b.id}</code></td>
-          <td>\${b.status}</td>
+          <td><code>\${b.id}</code></td>
+          <td><strong>\${b.status}</strong></td>
           <td>\${b.createdBy}</td>
           <td>\${b.approvedBy || "&mdash;"}</td>
-          <td>\${b.itemCount}</td>
-          <td>\${b.cardanoTxHash ? "Root: <code>" + b.merkleRoot + "</code><br/>Tx: <code>" + b.cardanoTxHash + "</code>" : "&mdash;"}</td>
+          <td>\${(b.items || []).length}</td>
+          <td style="font-size:12px;">
+            \${b.cardanoTxHash ? "Root: <code>" + b.merkleRoot + "</code><br/>Cardano: <code>" + b.cardanoTxHash + "</code><br/>Midnight: <code>" + (b.midnightTxHash || "&mdash;") + "</code>" : "&mdash;"}
+          </td>
           <td>
             \${roleView === "REGISTRAR" && b.status === "DRAFT" ? '<button class="secondary" onclick="approveBatch(\\'' + b.id + '\\')">Approve</button>' : ""}
             \${roleView === "REGISTRAR" && b.status === "APPROVED" ? '<button class="secondary" onclick="anchorBatch(\\'' + b.id + '\\')">Sign &amp; Anchor</button>' : ""}
@@ -285,40 +292,45 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       \`).join("");
 
       const certSelect = document.getElementById("certSelect");
-      certSelect.innerHTML = state.credentials.map(c =>
-        \`<option value="\${c.certId}">\${c.certId} &mdash; \${c.credentialType} (\${c.status})</option>\`
+      certSelect.innerHTML = (state.certificates || []).map(c =>
+        \`<option value="\${c.id}">\${c.id} &mdash; \${c.credentialType} (\${c.status})</option>\`
       ).join("");
 
       const holderCerts = document.getElementById("holderCerts");
-      holderCerts.innerHTML = state.credentials.filter(c => c.subjectUuid === "subj-lk-001").map(c => \`
-        <div style="border:1px solid #e5e5e5;padding:12px;border-radius:6px;margin-bottom:12px;">
-          <div style="display:flex;justify-content:space-between;">
-            <strong>\${c.credentialType}</strong>
-            <span>Status: <strong>\${c.status}</strong></span>
+      const mine = (state.certificates || []).filter(c => c.subjectUuid === "subj-lk-001");
+      holderCerts.innerHTML = mine.length === 0
+        ? "<p>No anchored credentials for <code>subj-lk-001</code> yet. Draft, approve, and anchor a batch first.</p>"
+        : mine.map(c => \`
+          <div style="border:1px solid #e5e5e5;padding:12px;border-radius:6px;margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;">
+              <strong>\${c.credentialType}</strong>
+              <span>Status: <strong>\${c.status}</strong></span>
+            </div>
+            <div style="font-size:13px;margin-top:6px;">
+              <div>Certificate ID: <code>\${c.id}</code></div>
+              <div>ID Commitment: <code>\${c.idCommitment}</code></div>
+              <div>Payload Hash: <code>\${c.payloadHash}</code></div>
+              \${c.supersededByCertId ? '<div>Superseded By: <code>' + c.supersededByCertId + '</code> (' + c.revocationReason + ')</div>' : ""}
+            </div>
+            <pre>\${JSON.stringify({ claims: c.claims, merkleProof: c.merkleProof }, null, 2)}</pre>
           </div>
-          <div style="font-size:13px;margin-top:6px;">
-            <div>Certificate ID: <code>\${c.certId}</code></div>
-            <div>ID Commitment: <code>\${c.idCommitment}</code></div>
-            <div>Payload Hash: <code>\${c.payloadHash}</code></div>
-            \${c.supersededByCertId ? '<div>Superseded By: <code>' + c.supersededByCertId + '</code> (' + c.revocationReason + ')</div>' : ""}
-          </div>
-          <pre>\${JSON.stringify(c.claims, null, 2)}</pre>
-        </div>
-      \`).join("");
+        \`).join("");
 
       const laceDiv = document.getElementById("laceRequests");
-      laceDiv.innerHTML = state.disclosureRequests.map(r => \`
+      laceDiv.innerHTML = (state.disclosureRequests || []).map(r => \`
         <div style="border:1px solid #e5e5e5;padding:12px;border-radius:6px;margin-bottom:12px;">
           <div><strong>Verifier:</strong> \${r.verifierName}</div>
           <div><strong>Purpose:</strong> \${r.purpose}</div>
+          <div><strong>Target Certificate:</strong> <code>\${r.certId}</code></div>
           <div><strong>Disclosed Claims Only:</strong> <code>\${r.requestedClaims.join(", ")}</code> (Raw NIC/Passport omitted)</div>
           <div><strong>Consent Status:</strong> \${r.status}</div>
+          \${r.proofPayload ? '<pre>' + JSON.stringify(r.proofPayload, null, 2) + '</pre>' : ""}
           \${r.status === "PENDING" ? '<div style="margin-top:8px;display:flex;gap:8px;"><button class="primary" onclick="laceDecision(\\'' + r.id + '\\', \\'APPROVED\\')">Approve in Lace</button><button class="secondary" onclick="laceDecision(\\'' + r.id + '\\', \\'DECLINED\\')">Decline</button></div>' : ""}
         </div>
       \`).join("");
     }
 
-    render();
+    refreshState();
   </script>
 </body>
 </html>`;

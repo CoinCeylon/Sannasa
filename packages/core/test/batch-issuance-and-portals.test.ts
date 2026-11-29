@@ -55,8 +55,8 @@ describe("Issue 4.2: Bulk CSV/API batch ingestion & signing/anchoring orchestrat
 
     const csv = [
       "subject_uuid,id_commitment,credential_type,claims_json",
-      'subj-a,commit:a1,NATIONAL_EXAM_RESULT,{"grade":"A","subject":"ICT"}',
-      'subj-b,commit:b1,NATIONAL_EXAM_RESULT,{"grade":"B","subject":"Maths"}',
+      'subj-a,commit:a1,NATIONAL_EXAM_RESULT,"{""grade"":""A"",""subject"":""ICT""}"',
+      'subj-b,commit:b1,NATIONAL_EXAM_RESULT,"{""grade"":""B"",""subject"":""Maths""}"',
     ].join("\n");
 
     const parsedRows = parseCsvBatchRows(csv);
