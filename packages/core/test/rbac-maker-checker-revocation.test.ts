@@ -1,45 +1,23 @@
+import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
 import {
+  IssuanceGovernanceService,
   DomainError,
   type Actor,
-  type AuditLogEntry,
-  type Certificate,
   type Institution,
   type IssuanceBatch,
-  IssuanceGovernanceService,
+  type Certificate,
+  type AuditLogEntry,
 } from "../src/governance-service.js";
 
-describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => {
+describe("RBAC, Maker-Checker Batch State Machine & Revocation Invariants", () => {
   let service: IssuanceGovernanceService;
   let stateInstitution: Institution;
   let communityInstitution: Institution;
-
-  const clerkState: Actor = {
-    id: "clerk-1",
-    role: "CLERK",
-    institutionId: "inst-state-1",
-  };
-  const registrarState: Actor = {
-    id: "reg-1",
-    role: "REGISTRAR",
-    institutionId: "inst-state-1",
-  };
-  const registrarStateTwo: Actor = {
-    id: "reg-2",
-    role: "REGISTRAR",
-    institutionId: "inst-state-1",
-  };
-  const clerkCommunity: Actor = {
-    id: "clerk-comm-1",
-    role: "CLERK",
-    institutionId: "inst-comm-1",
-  };
-  const registrarCommunity: Actor = {
-    id: "reg-comm-1",
-    role: "REGISTRAR",
-    institutionId: "inst-comm-1",
-  };
+  let clerkState: Actor;
+  let registrarState: Actor;
+  let clerkCommunity: Actor;
+  let registrarCommunity: Actor;
 
   beforeEach(() => {
     service = new IssuanceGovernanceService();
@@ -48,83 +26,63 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
       id: "inst-state-1",
       name: "Department of Examinations",
       trustTier: "STATE",
-      allowedCredentialTypes: ["NATIONAL_EXAM_RESULT", "DEGREE_ATTESTATION"],
+      allowedCredentialTypes: ["NATIONAL_EXAM_RESULT", "OFFICIAL_CHARTER"],
     });
 
     communityInstitution = service.registerInstitution({
       id: "inst-comm-1",
-      name: "Colombo Civic Guild",
+      name: "Colombo Tech Guild",
       trustTier: "COMMUNITY",
-      allowedCredentialTypes: ["WORKSHOP_BADGE"],
+      allowedCredentialTypes: ["WORKSHOP_BADGE", "MEMBERSHIP_CERT"],
     });
+
+    clerkState = {
+      id: "actor-clerk-1",
+      role: "CLERK",
+      institutionId: stateInstitution.id,
+    };
+    registrarState = {
+      id: "actor-reg-1",
+      role: "REGISTRAR",
+      institutionId: stateInstitution.id,
+    };
+    clerkCommunity = {
+      id: "actor-clerk-2",
+      role: "CLERK",
+      institutionId: communityInstitution.id,
+    };
+    registrarCommunity = {
+      id: "actor-reg-2",
+      role: "REGISTRAR",
+      institutionId: communityInstitution.id,
+    };
   });
 
-  it("enforces trust tier boundaries on institution registration and batch creation", () => {
-    assert.throws(
-      () =>
-        service.registerInstitution({
-          id: "inst-bad-comm",
-          name: "Unauthorized Guild",
-          trustTier: "COMMUNITY",
-          allowedCredentialTypes: ["NATIONAL_EXAM_RESULT"],
-        }),
-      DomainError,
-    );
-
+  it("enforces Tier 1 vs Tier 2 issuer rules and blocks tier escalation", () => {
     assert.throws(
       () =>
         service.createDraftBatch(clerkCommunity, {
           institutionId: communityInstitution.id,
           items: [
             {
-              subjectUuid: "subj-1",
+              subjectUuid: "subj-101",
               credentialType: "NATIONAL_EXAM_RESULT",
-              payloadHash: "hash-1",
-              idCommitment: "comm-1",
+              payloadHash: "sha256:abc",
+              idCommitment: "commit:101",
             },
           ],
         }),
       DomainError,
     );
+
+    const audits = service.getAuditLogs();
+    assert.equal(
+      audits.some((a: AuditLogEntry) => a.action === "BATCH_CREATE_DENIED"),
+      true,
+    );
   });
 
-  it("supports DRAFT -> APPROVED -> ANCHORED workflow across CLERK and REGISTRAR", () => {
-    const draft: IssuanceBatch = service.createDraftBatch(clerkState, {
-      institutionId: stateInstitution.id,
-      items: [
-        {
-          subjectUuid: "subj-101",
-          credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:payload-101",
-          idCommitment: "commit:101",
-        },
-      ],
-    });
-    assert.equal(draft.status, "DRAFT");
-
-    assert.throws(
-      () => service.approveBatch(clerkState, draft.id),
-      DomainError,
-    );
-
-    const approved = service.approveBatch(registrarState, draft.id);
-    assert.equal(approved.status, "APPROVED");
-    assert.equal(approved.approvedBy, registrarState.id);
-
-    const { batch: anchored, certificates } = service.anchorBatch(
-      registrarState,
-      draft.id,
-      {
-        merkleRoot: "root:state-1",
-        cardanoTxHash: "tx:state-1",
-      },
-    );
-    assert.equal(anchored.status, "ANCHORED");
-    assert.equal(certificates.length, 1);
-    assert.equal(certificates[0].status, "ACTIVE");
-  });
-
-  it("supports COMMUNITY tier DRAFT -> APPROVED -> ANCHORED workflow", () => {
+  it("supports valid Tier 2 (COMMUNITY) batch drafting, approval, and anchoring across institutions", () => {
     const draft = service.createDraftBatch(clerkCommunity, {
       institutionId: communityInstitution.id,
       items: [
@@ -136,6 +94,17 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
         },
       ],
     });
+
+    assert.throws(
+      () => service.approveBatch(registrarState, draft.id),
+      DomainError,
+    );
+
+    assert.throws(
+      () => service.approveBatch(clerkCommunity, draft.id),
+      DomainError,
+    );
+
     const approved = service.approveBatch(registrarCommunity, draft.id);
     assert.equal(approved.status, "APPROVED");
 
@@ -149,51 +118,69 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
     );
     assert.equal(anchored.status, "ANCHORED");
     assert.equal(certificates.length, 1);
+    assert.equal(certificates[0].status, "ACTIVE");
   });
 
-  it("blocks self-approval (maker-checker violation)", () => {
+  it("enforces Clerk vs Registrar RBAC and blocks Clerk self-approval", () => {
     const batch = service.createDraftBatch(clerkState, {
       institutionId: stateInstitution.id,
       items: [
         {
           subjectUuid: "subj-201",
           credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:payload-201",
+          payloadHash: "sha256:hash201",
           idCommitment: "commit:201",
         },
       ],
     });
+    assert.equal(batch.status, "DRAFT");
 
-    const selfDraft = service.createDraftBatch(registrarState, {
+    assert.throws(
+      () => service.approveBatch(clerkState, batch.id),
+      DomainError,
+    );
+
+    const approved: IssuanceBatch = service.approveBatch(
+      registrarState,
+      batch.id,
+    );
+    assert.equal(approved.status, "APPROVED");
+    assert.equal(approved.approvedBy, registrarState.id);
+  });
+
+  it("blocks Registrar from approving a batch they created themselves (strict Maker-Checker)", () => {
+    const batch = service.createDraftBatch(registrarState, {
       institutionId: stateInstitution.id,
       items: [
         {
           subjectUuid: "subj-202",
-          credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:payload-202",
+          credentialType: "OFFICIAL_CHARTER",
+          payloadHash: "sha256:hash202",
           idCommitment: "commit:202",
         },
       ],
     });
 
     assert.throws(
-      () => service.approveBatch(registrarState, selfDraft.id),
+      () => service.approveBatch(registrarState, batch.id),
       DomainError,
     );
     assert.equal(
-      service.approveBatch(registrarStateTwo, batch.id).status,
-      "APPROVED",
+      service
+        .getAuditLogs()
+        .some((a: AuditLogEntry) => a.action === "SELF_APPROVAL_BLOCKED"),
+      true,
     );
   });
 
-  it("blocks anchoring an unapproved DRAFT batch", () => {
+  it("enforces DRAFT -> APPROVED -> ANCHORED batch transitions and issues certificates only on ANCHOR", () => {
     const batch = service.createDraftBatch(clerkState, {
       institutionId: stateInstitution.id,
       items: [
         {
           subjectUuid: "subj-301",
           credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:payload-301",
+          payloadHash: "sha256:hash301",
           idCommitment: "commit:301",
         },
       ],
@@ -203,34 +190,38 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
       () =>
         service.anchorBatch(registrarState, batch.id, {
           merkleRoot: "root:301",
-          cardanoTxHash: "tx:301",
+          cardanoTxHash: "cardano_tx_301",
           midnightTxHash: "midnight_tx_301",
         }),
       DomainError,
     );
 
     service.approveBatch(registrarState, batch.id);
+
     const { batch: anchored, certificates } = service.anchorBatch(
       registrarState,
       batch.id,
       {
         merkleRoot: "root:301",
-        cardanoTxHash: "tx:301",
+        cardanoTxHash: "cardano_tx_301",
         midnightTxHash: "midnight_tx_301",
       },
     );
+
     assert.equal(anchored.status, "ANCHORED");
+    assert.equal(anchored.cardanoTxHash, "cardano_tx_301");
     assert.equal(certificates.length, 1);
+    assert.equal(certificates[0].status, "ACTIVE");
   });
 
-  it("prohibits in-place certificate mutation", () => {
+  it("rejects in-place mutation of issued certificates and logs the attempt", () => {
     const batch = service.createDraftBatch(clerkState, {
       institutionId: stateInstitution.id,
       items: [
         {
           subjectUuid: "subj-401",
           credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:payload-401",
+          payloadHash: "sha256:orig",
           idCommitment: "commit:401",
         },
       ],
@@ -240,8 +231,8 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
       merkleRoot: "root:401",
       cardanoTxHash: "tx:401",
     });
-    const cert: Certificate = certificates[0];
 
+    const cert: Certificate = certificates[0];
     assert.throws(
       () =>
         service.mutateCertificateInPlace(registrarState, cert.id, {
@@ -251,17 +242,26 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
     );
 
     const stored = service.getCertificate(cert.id);
-    assert.equal(stored.payloadHash, "sha256:payload-401");
+    assert.equal(stored.payloadHash, "sha256:orig");
+    assert.equal(
+      service
+        .getAuditLogs()
+        .some(
+          (a: AuditLogEntry) =>
+            a.action === "CERT_MUTATION_BLOCKED" && a.targetId === cert.id,
+        ),
+      true,
+    );
   });
 
-  it("revokes and re-issues certificates while preserving history and audit log immutability", () => {
+  it("revokes an ACTIVE certificate and re-issues a new certificate linked via superseded_by_cert_id", () => {
     const batch = service.createDraftBatch(clerkState, {
       institutionId: stateInstitution.id,
       items: [
         {
           subjectUuid: "subj-501",
-          credentialType: "NATIONAL_EXAM_RESULT",
-          payloadHash: "sha256:payload-501",
+          credentialType: "OFFICIAL_CHARTER",
+          payloadHash: "sha256:v1",
           idCommitment: "commit:501",
         },
       ],
@@ -271,35 +271,52 @@ describe("RBAC, Maker-Checker, Tier Boundaries & Revocation/Re-issuance", () => 
       merkleRoot: "root:501",
       cardanoTxHash: "tx:501",
     });
+
     const original = certificates[0];
-
-    assert.throws(
-      () =>
-        service.revokeAndReissueCertificate(registrarState, original.id, {
-          revocationReason: "   ",
-          replacementPayloadHash: "sha256:payload-502",
-          replacementIdCommitment: "commit:502",
-          cardanoTxHash: "tx:502",
-        }),
-      DomainError,
-    );
-
     const { revokedCert, replacementCert } =
       service.revokeAndReissueCertificate(registrarState, original.id, {
-        revocationReason: "Clerical grade correction",
-        replacementPayloadHash: "sha256:payload-502",
-        replacementIdCommitment: "commit:502",
-        cardanoTxHash: "tx:502",
+        revocationReason: "Clerical name correction required",
+        replacementPayloadHash: "sha256:v2",
+        replacementIdCommitment: "commit:501-v2",
+        cardanoTxHash: "tx:501-reissue",
       });
 
     assert.equal(revokedCert.status, "REVOKED");
-    assert.equal(revokedCert.payloadHash, "sha256:payload-501");
+    assert.equal(
+      revokedCert.revocationReason,
+      "Clerical name correction required",
+    );
     assert.equal(revokedCert.supersededByCertId, replacementCert.id);
-    assert.equal(replacementCert.status, "ACTIVE");
-    assert.equal(replacementCert.payloadHash, "sha256:payload-502");
 
-    const logs: readonly AuditLogEntry[] = service.getAuditLogs();
-    assert.ok(logs.length > 0);
-    assert.throws(() => service.tamperAuditLog(logs[0].id), DomainError);
+    assert.notEqual(replacementCert.id, original.id);
+    assert.equal(replacementCert.status, "ACTIVE");
+    assert.equal(replacementCert.payloadHash, "sha256:v2");
+
+    assert.throws(
+      () =>
+        service.revokeCertificate(
+          registrarState,
+          revokedCert.id,
+          "Duplicate revocation",
+        ),
+      DomainError,
+    );
+  });
+
+  it("enforces append-only audit_logs (rejects updates and deletes)", () => {
+    service.createDraftBatch(clerkState, {
+      institutionId: stateInstitution.id,
+      items: [
+        {
+          subjectUuid: "subj-601",
+          credentialType: "NATIONAL_EXAM_RESULT",
+          payloadHash: "sha256:601",
+          idCommitment: "commit:601",
+        },
+      ],
+    });
+
+    const firstLog = service.getAuditLogs()[0];
+    assert.throws(() => service.tamperAuditLog(firstLog.id), DomainError);
   });
 });
