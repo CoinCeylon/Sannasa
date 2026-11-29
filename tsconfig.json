@@ -12,6 +12,7 @@
     "rootDir": "."
   },
   "include": [
+    "apps/**/*",
     "packages/core/src/**/*",
     "packages/core/test/**/*",
     "packages/midnight-client/**/*",

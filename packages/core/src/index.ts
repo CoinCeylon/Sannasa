@@ -5,3 +5,5 @@ export {
   GovernanceApiController,
   type HttpResult,
 } from "./governance-controller.js";
+export * from "./batch-ingestion.js";
+export * from "./issuance-orchestrator.js";
