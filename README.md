@@ -133,7 +133,7 @@ Get-Content infra/db/schema/users.sql -Raw | docker exec -i sannasa-postgres psq
 Optionally load development-only seed data for local testing:
 
 ```powershell
-Get-Content infra/db/seeds/dev.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
+Get-Content infra/db/seeds/dev/users.seed.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
 ```
 
 ### Launch the Web Portal
