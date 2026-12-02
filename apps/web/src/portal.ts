@@ -30,20 +30,40 @@ export function renderSannasaPortalHtml(): string {
     <div>
       <h1 style="margin:0;">Sannasa (සන්නස) Portal</h1>
       <p style="margin:4px 0 0;color:#555;">
-        Active Actor: <strong id="actorLabel">clerk-colombo-01</strong> (<span id="roleLabel">CLERK</span>) &bull;
+        Active Actor: <strong id="actorLabel">Not signed in</strong> (<span id="roleLabel">UNAUTHENTICATED</span>) &bull;
         Institution: <code>inst-state-edu</code>
       </p>
     </div>
-    <div class="tabs">
-      <button type="button" id="btnClerk" class="active" onclick="switchRole('CLERK')">Clerk View</button>
-      <button type="button" id="btnRegistrar" onclick="switchRole('REGISTRAR')">Registrar View</button>
-      <button type="button" id="btnHolder" onclick="switchRole('HOLDER')">Holder View (Lace)</button>
+    <div id="sessionActions" style="display:none;align-items:center;gap:8px;">
+      <div class="tabs">
+        <button type="button" id="btnClerk" onclick="switchRole('CLERK')">Clerk View</button>
+        <button type="button" id="btnRegistrar" onclick="switchRole('REGISTRAR')">Registrar View</button>
+        <button type="button" id="btnHolder" onclick="switchRole('HOLDER')">Holder View (Lace)</button>
+      </div>
+      <button type="button" id="btnLogout" class="secondary" onclick="handleLogout()">Sign Out</button>
     </div>
   </header>
 
   <div id="statusBanner" class="banner status" role="status"></div>
   <div id="errorBanner" class="banner error" role="alert"></div>
 
+  <div id="authGate" class="card">
+    <h2>Sign In to Sannasa Portal</h2>
+    <p style="color:#555;margin-top:0;">Role workspace controls remain locked until your session is verified.</p>
+    <form id="loginForm" onsubmit="handleLogin(event)">
+      <label>
+        Email
+        <input type="email" id="loginEmail" required autocomplete="username" placeholder="clerk@sannasa.lk" />
+      </label>
+      <label>
+        Password
+        <input type="password" id="loginPassword" required autocomplete="current-password" />
+      </label>
+      <button type="submit" class="primary">Sign In</button>
+    </form>
+  </div>
+
+  <div id="workspaceControls" style="display:none;">
   <div id="issuerSection">
     <form id="clerkForm" class="card" onsubmit="handleDraftBatch(event)">
       <h2>Bulk CSV / API Batch Ingestion (Clerk)</h2>
@@ -110,19 +130,12 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       <div id="laceRequests"></div>
     </div>
   </div>
+  </div>
 
   <script>
-    let roleView = "CLERK";
-    let actorId = "clerk-colombo-01";
+    let authenticatedActor = null;
+    let roleView = null;
     let state = { batches: [], certificates: [], disclosureRequests: [] };
-
-    function getActorPayload() {
-      return {
-        id: actorId,
-        role: roleView === "HOLDER" ? "CLERK" : roleView,
-        institutionId: "inst-state-edu"
-      };
-    }
 
     function showBanner(type, msg) {
       const s = document.getElementById("statusBanner");
@@ -131,6 +144,68 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       e.style.display = "none";
       if (type === "status") { s.textContent = msg; s.style.display = "block"; }
       if (type === "error") { e.textContent = msg; e.style.display = "block"; }
+    }
+
+    function applyAuthenticatedSession(actor) {
+      authenticatedActor = actor;
+      document.getElementById("authGate").style.display = actor ? "none" : "block";
+      document.getElementById("workspaceControls").style.display = actor ? "block" : "none";
+      document.getElementById("sessionActions").style.display = actor ? "flex" : "none";
+      if (!actor) {
+        roleView = null;
+        document.getElementById("actorLabel").textContent = "Not signed in";
+        document.getElementById("roleLabel").textContent = "UNAUTHENTICATED";
+        return;
+      }
+      document.getElementById("actorLabel").textContent = actor.displayName || actor.email || actor.userId;
+      document.getElementById("roleLabel").textContent = actor.role;
+      const canClerk = actor.role === "CLERK" || actor.role === "ADMIN";
+      const canRegistrar = actor.role === "REGISTRAR" || actor.role === "ADMIN";
+      const canHolder = actor.role === "HOLDER" || actor.role === "ADMIN";
+      document.getElementById("btnClerk").disabled = !canClerk;
+      document.getElementById("btnRegistrar").disabled = !canRegistrar;
+      document.getElementById("btnHolder").disabled = !canHolder;
+      switchRole(actor.role === "ADMIN" ? "CLERK" : actor.role);
+    }
+
+    async function checkSession() {
+      try {
+        const res = await fetch("/api/auth/me");
+        if (!res.ok) {
+          applyAuthenticatedSession(null);
+          return;
+        }
+        const data = await res.json();
+        applyAuthenticatedSession(data.actor || null);
+        if (data.actor) {
+          await refreshState();
+        }
+      } catch {
+        applyAuthenticatedSession(null);
+      }
+    }
+
+    async function handleLogin(e) {
+      e.preventDefault();
+      const email = document.getElementById("loginEmail").value;
+      const password = document.getElementById("loginPassword").value;
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json();
+      document.getElementById("loginPassword").value = "";
+      if (!res.ok) return showBanner("error", data.message || data.error || "Sign in failed");
+      showBanner("status", "Signed in as " + (data.actor.displayName || data.actor.email) + " (" + data.actor.role + ").");
+      applyAuthenticatedSession(data.actor);
+      await refreshState();
+    }
+
+    async function handleLogout() {
+      await fetch("/api/auth/logout", { method: "POST" });
+      applyAuthenticatedSession(null);
+      showBanner("status", "Signed out.");
     }
 
     async function refreshState() {
@@ -150,10 +225,8 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
     }
 
     function switchRole(nextRole) {
+      if (!authenticatedActor) return;
       roleView = nextRole;
-      actorId = nextRole === "CLERK" ? "clerk-colombo-01" : nextRole === "REGISTRAR" ? "registrar-colombo-01" : "holder-subj-lk-001";
-      document.getElementById("actorLabel").textContent = actorId;
-      document.getElementById("roleLabel").textContent = roleView;
       document.getElementById("btnClerk").classList.toggle("active", roleView === "CLERK");
       document.getElementById("btnRegistrar").classList.toggle("active", roleView === "REGISTRAR");
       document.getElementById("btnHolder").classList.toggle("active", roleView === "HOLDER");
@@ -161,7 +234,6 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       document.getElementById("holderSection").style.display = roleView === "HOLDER" ? "block" : "none";
       document.getElementById("clerkForm").style.display = roleView === "CLERK" ? "block" : "none";
       document.getElementById("registrarRevokeForm").style.display = roleView === "REGISTRAR" ? "block" : "none";
-      showBanner(null, "");
       render();
     }
 
@@ -173,7 +245,7 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       const res = await fetch("/api/batches/draft-csv", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actor: getActorPayload(), csvText })
+        body: JSON.stringify({ csvText })
       });
       const data = await res.json();
       if (!res.ok) return showBanner("error", data.error || "Failed to create draft batch");
@@ -185,7 +257,7 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       const res = await fetch("/api/batches/" + encodeURIComponent(batchId) + "/approve", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actor: getActorPayload() })
+        body: JSON.stringify({})
       });
       const data = await res.json();
       if (!res.ok) return showBanner("error", data.error || "Approval failed");
@@ -197,7 +269,7 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       const res = await fetch("/api/batches/" + encodeURIComponent(batchId) + "/anchor", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actor: getActorPayload() })
+        body: JSON.stringify({})
       });
       const data = await res.json();
       if (!res.ok) return showBanner("error", data.error || "Anchoring failed");
@@ -219,7 +291,7 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       const res = await fetch("/api/certificates/" + encodeURIComponent(certId) + "/revoke-reissue", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actor: getActorPayload(), revocationReason, replacementClaims })
+        body: JSON.stringify({ revocationReason, replacementClaims })
       });
       const data = await res.json();
       if (!res.ok) return showBanner("error", data.error || "Revoke & re-issue failed");
@@ -330,7 +402,7 @@ subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree"
       \`).join("");
     }
 
-    refreshState();
+    checkSession();
   </script>
 </body>
 </html>`;
