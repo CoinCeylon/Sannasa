@@ -7,7 +7,7 @@ export function renderSannasaNavbarHtml(): string {
 
     <div style="display:flex;align-items:center;gap:8px;">
       <button type="button" id="btnOpenLogin" class="primary" onclick="openLoginModalOrCard()">Sign In</button>
-      <button type="button" id="btnViewPortal" class="primary" style="display:none;" onclick="openPortalWorkspace()">View Portal</button>
+      <button type="button" id="btnLogout" class="secondary" style="display:none;" onclick="handleLogout()">Logout</button>
     </div>
   </header>`;
 }
