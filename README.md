@@ -17,7 +17,7 @@ docker exec sannasa-postgres psql -U postgres -d postgres -c "DROP DATABASE IF E
 docker exec sannasa-postgres psql -U postgres -d postgres -c "CREATE DATABASE sannasa_dev;"
 Get-Content infra/db/schema.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
 Get-Content infra/db/schema/users.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
-Get-Content infra/db/seeds/users.seed.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
+Get-Content infra/db/seeds/dev/users.seed.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
 ```
 
 Seeded local development accounts:
