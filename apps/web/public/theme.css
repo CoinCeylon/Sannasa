@@ -295,3 +295,14 @@ pre {
   border: 1px solid var(--bg-ink);
   margin: 10px 0 0;
 }
+
+.badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(197, 155, 39, 0.16);
+  color: var(--accent-gold);
+  border: 1px solid rgba(197, 155, 39, 0.45);
+}

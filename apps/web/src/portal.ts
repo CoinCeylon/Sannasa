@@ -1,5 +1,6 @@
 import { renderSannasaPortalScript } from "./portal-client-script.js";
 import { renderSannasaHomeSectionHtml } from "./portal-home.js";
+import { renderSannasaNavbarHtml } from "./portal-navbar.js";
 
 export function renderSannasaPortalHtml(): string {
   return `<!DOCTYPE html>
@@ -12,32 +13,7 @@ export function renderSannasaPortalHtml(): string {
   <link rel="stylesheet" href="/theme.css" />
 </head>
 <body>
-  <header>
-    <div class="brand-lockup">
-      <img src="/assets/sannasa-logo.png" alt="Sannasa logo" class="brand-logo" />
-      <div>
-        <h1 style="margin:0;">Sannasa (සන්නස) Portal</h1>
-        <p style="margin:4px 0 0;color:#CBD5E1;">
-          Active Actor: <strong id="actorLabel">Not signed in</strong> (<span id="roleLabel">UNAUTHENTICATED</span>) &bull;
-          Institution: <code>inst-state-edu</code>
-        </p>
-      </div>
-    </div>
-
-    <div id="guestActions" style="display:flex;align-items:center;gap:8px;">
-      <button type="button" id="btnHome" class="secondary" onclick="showHomeView()">Home</button>
-      <button type="button" id="btnOpenLogin" class="primary" onclick="openLoginModalOrCard()">Login</button>
-    </div>
-
-    <div id="sessionActions" style="display:none;align-items:center;gap:8px;">
-      <div class="tabs">
-        <button type="button" id="btnClerk" onclick="switchRole('CLERK')">Clerk View</button>
-        <button type="button" id="btnRegistrar" onclick="switchRole('REGISTRAR')">Registrar View</button>
-        <button type="button" id="btnHolder" onclick="switchRole('HOLDER')">Holder View (Lace)</button>
-      </div>
-      <button type="button" id="btnLogout" class="secondary" onclick="handleLogout()">Sign Out</button>
-    </div>
-  </header>
+${renderSannasaNavbarHtml()}
 
   <div id="statusBanner" class="banner status" role="status"></div>
   <div id="errorBanner" class="banner error" role="alert"></div>

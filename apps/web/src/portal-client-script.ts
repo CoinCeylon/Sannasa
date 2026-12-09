@@ -38,16 +38,12 @@ export function renderSannasaPortalScript(): string {
         roleView = null;
         document.getElementById("actorLabel").textContent = "Not signed in";
         document.getElementById("roleLabel").textContent = "UNAUTHENTICATED";
+        document.getElementById("activeRoleBadge").textContent = "";
         return;
       }
       document.getElementById("actorLabel").textContent = actor.displayName || actor.email || actor.userId;
       document.getElementById("roleLabel").textContent = actor.role;
-      const canClerk = actor.role === "CLERK" || actor.role === "ADMIN";
-      const canRegistrar = actor.role === "REGISTRAR" || actor.role === "ADMIN";
-      const canHolder = actor.role === "HOLDER" || actor.role === "ADMIN";
-      document.getElementById("btnClerk").disabled = !canClerk;
-      document.getElementById("btnRegistrar").disabled = !canRegistrar;
-      document.getElementById("btnHolder").disabled = !canHolder;
+      document.getElementById("activeRoleBadge").textContent = actor.role;
       switchRole(actor.role === "ADMIN" ? "CLERK" : actor.role);
     }
 
@@ -110,9 +106,6 @@ export function renderSannasaPortalScript(): string {
     function switchRole(nextRole) {
       if (!authenticatedActor) return;
       roleView = nextRole;
-      document.getElementById("btnClerk").classList.toggle("active", roleView === "CLERK");
-      document.getElementById("btnRegistrar").classList.toggle("active", roleView === "REGISTRAR");
-      document.getElementById("btnHolder").classList.toggle("active", roleView === "HOLDER");
       document.getElementById("issuerSection").style.display = roleView === "HOLDER" ? "none" : "block";
       document.getElementById("holderSection").style.display = roleView === "HOLDER" ? "block" : "none";
       document.getElementById("clerkForm").style.display = roleView === "CLERK" ? "block" : "none";
