@@ -1,27 +1,13 @@
 # Sannasa (සන්නස)
 
-**Sannasa** is a verifiable credential and digital identity platform built on **Cardano** and **Midnight**. Inspired by historical Sri Lankan royal grants and official charters, Sannasa enables institutions to issue tamper-evident credentials anchored via deterministic Merkle roots on Cardano while preserving citizen privacy through zero-knowledge commitments and selective disclosure on Midnight.
+Sannasa is a verifiable credential and digital identity platform built on Cardano and Midnight. It lets institutions issue tamper-evident credentials anchored via Merkle roots on Cardano while keeping citizen identity private through zero-knowledge commitments and selective disclosure on Midnight.
 
----
+## Architecture & Invariants
 
-## Core Architectural Invariants
-
-- **No Raw PII On-Chain, in Public Responses, or in Browser Storage**
-  - Raw NIC numbers, Passport numbers, citizen names, dates of birth, and full credential payloads are never stored on Cardano, Midnight's public ledger state, QR payloads, public verification responses, or client/browser storage (`localStorage` / `sessionStorage`).
-- **Midnight as ZK Witness & Selective Disclosure Layer**
-  - Compact circuits (`compactc`) verify private witness knowledge (such as a normalized identifier and `subject_secret_salt` matching `id_commitment`) and expose only explicitly permitted `disclose()` outputs.
-- **Immutable Internal Subject ID (`subject_uuid`)**
-  - Primary identity records bind to an internal `subject_uuid` rather than a NIC or Passport number, supporting transitions across old 9-digit NICs, new 12-digit NICs, and renewed passports.
-- **Two-Tier Issuer Governance & Maker-Checker**
-  - Separates Tier 1 (`STATE` / `ACCREDITED`) institutions from Tier 2 (`COMMUNITY`) issuers, enforces Clerk vs. Registrar RBAC (blocking self-approval), and manages Maker-Checker batch states (`DRAFT` -> `APPROVED` -> `ANCHORED`).
-- **Certificate Immutability & Revocation Semantics**
-  - Issued credentials are never mutated in place; corrections follow a revoke and re-issue flow (`ACTIVE` -> `REVOKED` with `revocation_reason` and `superseded_by_cert_id`).
-- **Key Validity Windows & Append-Only Audit Logs**
-  - Signing keys are checked against `valid_from`, `valid_to`, and `revoked_at` timestamps, and `audit_logs` enforces append-only semantics via database triggers and repository invariants.
-
----
-
-## Dual-Chain & Storage Overview
+- **Privacy & Storage:** Raw NIC numbers, Passport numbers, citizen names, dates of birth, and full credential payloads are never stored on Cardano, Midnight ledger state, QR payloads, public verification responses, or browser storage (`localStorage` or `sessionStorage`).
+- **Midnight Zero-Knowledge Layer:** Compact circuits verify private witness knowledge against `id_commitment` and expose only explicitly disclosed outputs.
+- **Subject Continuity:** Identity records bind to an internal `subject_uuid` rather than a NIC or Passport number across identifier renewals or changes.
+- **Governance & Lifecycle:** Enforces Clerk and Registrar roles (blocking self-approval), batch states (`DRAFT`, `APPROVED`, `ANCHORED`), certificate immutability with revocation and replacement links (`superseded_by_cert_id`), key validity windows, and append-only audit logs.
 
 ```text
 +-------------------------------------------------------------------------+
@@ -41,113 +27,73 @@
 +----------------------------------+    +---------------------------------+
 ```
 
----
-
 ## Repository Structure
 
 ```text
 .
-├── .github/
-│   └── workflows/
-│       └── ci.yml                              # CI workflow for type-check, lint, unit, circuit & integration checks
-├── apps/
-│   └── web/
-│       ├── src/
-│       │   ├── api-handler.ts                  # REST API & portal backend orchestration (batches, approval, anchoring, revocation, disclosure)
-│       │   ├── portal.ts                       # Portal UI (Clerk/Registrar Issuer Dashboard & Holder View with Lace prompts)
-│       │   └── server.ts                       # Node HTTP server serving portal and API routes (default port 3000)
-│       └── test/
-│           └── portal-e2e.test.ts              # End-to-end HTTP acceptance & browser storage hygiene tests
-├── contracts/
-│   └── midnight/                               # Compact smart contract (id_commitment.compact) & witness fixture tests
+├── .github/workflows/ci.yml                 # CI checks for type-check, tests, circuits & DB
+├── apps/web/
+│   ├── src/
+│   │   ├── api-handler.ts                   # REST API & portal orchestration
+│   │   ├── auth-routes.ts                   # Auth endpoints (/api/auth/*) & role guards
+│   │   ├── auth-service.ts                  # scrypt auth, token signing, refresh & lockout
+│   │   ├── portal.ts                        # Clerk, Registrar & Holder portal UI
+│   │   └── server.ts                        # HTTP server (default port 3000)
+│   └── test/portal-e2e.test.ts              # HTTP & browser storage hygiene tests
+├── contracts/midnight/                      # Compact contract & witness tests
 ├── infra/
-│   ├── ci/                                     # CI workflow verification tests
-│   └── db/
-│       ├── schema/                             # SQL schema files (core.sql, users.sql) & triggers
-│       ├── seeds/                              # Development-only seed scripts (dev.sql)
-│       └── verify-schema.test.ts               # Static SQL invariant checks & live PostgreSQL tests (DATABASE_URL)
+│   ├── ci/                                  # CI verification tests
+│   ├── db/
+│   │   ├── schema.sql                       # Core tables, constraints & triggers
+│   │   ├── schema/users.sql                 # Users & sessions schema
+│   │   ├── seeds/users.seed.sql             # Local development seed data
+│   │   └── verify-schema.test.ts            # Schema & PostgreSQL trigger tests
 ├── packages/
-│   ├── cardano-anchor/                         # Cardano trust anchor client, MeshJS/Lucid adapters & revocation checks
+│   ├── cardano-anchor/                      # Cardano anchoring client & adapters
 │   ├── core/
-│   │   ├── src/
-│   │   │   ├── index.ts                        # Public barrel exports for @sannasa/core
-│   │   │   ├── types.ts                        # Shared domain types, enums & DomainError
-│   │   │   ├── canonical.ts                    # Canonical credential serialization & SHA-256 payload_hash
-│   │   │   ├── merkle.ts                       # Deterministic binary Merkle tree & proof helpers
-│   │   │   ├── artifact-qr.ts                  # Signed JSON/PDF bundle, verify.sannasa.lk/c/<cert_id> QR & artifact URIs
-│   │   │   ├── public-verifier.ts              # Public verification by cert ID or uploaded PDF/JSON + audit logging
-│   │   │   ├── identity-commitment.ts          # SL old/new NIC & Passport validation + salted id_commitment
-│   │   │   ├── identity-vault.ts               # subject_uuid provisioning, envelope encryption & blind indexing
-│   │   │   ├── governance-service.ts           # RBAC, trust tiers, Maker-Checker state machine & revocation/re-issuance
-│   │   │   ├── governance-persistence.ts       # PostgreSQL persistence helpers for governance state
-│   │   │   ├── governance-repository.ts        # PostgresGovernanceRepository for batches, certificates & audit_logs
-│   │   │   ├── governance-controller.ts        # GovernanceApiController & HTTP error/action mapping
-│   │   │   ├── batch-ingestion.ts              # Bulk CSV/JSON batch parsing & validation
-│   │   │   └── issuance-orchestrator.ts        # Batch signing, Merkle root/proofs & Cardano/Midnight anchoring
-│   │   └── test/                               # Deterministic unit test suites for core modules
-│   └── midnight-client/                        # Lace wallet, @meshsdk/midnight-setup & Midnight.js wrapper + tests
-├── scripts/
-│   └── verify-compact.mjs                      # Compiles Compact contract when compactc/compact is available & runs tests
-└── docker-compose.yml                          # Local services with core (postgres, minio, vault) and zk profiles
+│   │   ├── src/                             # Canonical hashing, Merkle trees, QR/PDF, vault, governance & batching
+│   │   └── test/                            # Core unit tests
+│   └── midnight-client/                     # Lace & Midnight proof server client + tests
+├── scripts/verify-compact.mjs               # Compact contract compile & test script
+└── docker-compose.yml                       # Local services (core and zk profiles)
 ```
 
----
+## Local Setup & Seeding
 
-## Development & Test-Driven Workflow
-
-This project follows test-driven development (TDD): write unit tests and edge-case assertions first using deterministic fixtures and fixed clocks/inputs without hitting live external networks during unit runs, then implement the minimal code to pass them.
-
-### Local Services with Docker
-
-Start the core local services (`postgres`, `minio`, `vault`) using the `core` profile:
+Start local services using Docker Compose (`core` profile for Postgres, MinIO, and Vault; `zk` profile to include the Midnight proof server):
 
 ```powershell
 docker compose --profile core up -d
 ```
 
-To also start the Midnight proof server when working on zero-knowledge flows (`zk` profile):
+Initialize or reset `sannasa_dev`, apply schemas, and load development seed data (for local development only):
 
 ```powershell
-docker compose --profile zk up -d
-```
-
-Check service status or stop containers when finished:
-
-```powershell
-docker compose ps
-docker compose down
-```
-
-### Database Initialization & Dev Seeding
-
-Initialize a fresh `sannasa_dev` database and apply the schema files in order:
-
-```powershell
-docker compose --profile core up -d postgres
 docker exec sannasa-postgres psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS sannasa_dev WITH (FORCE);"
 docker exec sannasa-postgres psql -U postgres -d postgres -c "CREATE DATABASE sannasa_dev;"
 Get-Content infra/db/schema.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
 Get-Content infra/db/schema/users.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
+Get-Content infra/db/seeds/users.seed.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
 ```
 
-Optionally load development-only seed data for local testing:
+Seeded local development accounts:
 
-```powershell
-Get-Content infra/db/seeds/dev/users.seed.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
-```
+- **Clerk:** clerk.dev@sannasa.local / ClerkDevPass123!
+- **Registrar:** registrar.dev@sannasa.local / RegistrarDevPass123!
+- **Holder:** holder.dev@sannasa.local / HolderDevPass123!
 
-### Launch the Web Portal
-
-Compile TypeScript and start the portal HTTP server:
+Configure .env with DATABASE_URL and AUTH_ACCESS_TOKEN_SECRET (at least 16 characters), then compile and start the portal:
 
 ```powershell
 npx tsc
-node dist/apps/web/src/server.js
+node --env-file=.env dist/apps/web/src/server.js
 ```
 
-Then open **`http://localhost:3000`** in your browser to use the **Clerk View**, **Registrar View**, and **Holder View (Lace)**.
+Open `http://localhost:3000` in your browser to sign in and use the portal.
 
-### Compile & Run Tests
+## Running Tests
+
+Run the test suites after compiling with `npx tsc`:
 
 ```powershell
 npx tsc
@@ -169,12 +115,9 @@ node --test `
   dist/infra/ci/verify-ci-workflow.test.js
 ```
 
-### Live PostgreSQL Schema Verification (Docker)
-
-Ensure `sannasa_dev` is initialized with the schema (without dev seed conflicts), set `DATABASE_URL`, compile, and run the schema verification test:
+To run the live PostgreSQL schema test against a clean database without seed conflicts:
 
 ```powershell
-docker compose --profile core up -d postgres
 docker exec sannasa-postgres psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS sannasa_dev WITH (FORCE);"
 docker exec sannasa-postgres psql -U postgres -d postgres -c "CREATE DATABASE sannasa_dev;"
 Get-Content infra/db/schema.sql -Raw | docker exec -i sannasa-postgres psql -U postgres -d sannasa_dev
@@ -184,17 +127,13 @@ npx tsc
 node --test dist/infra/db/verify-schema.test.js
 ```
 
----
-
 ## Roadmap
 
-1. **Cryptographic Core, Schema Baseline & Public Verifier** - Canonical hashing, Merkle trees/proofs, baseline PostgreSQL schema & triggers, signed JSON/PDF + QR bundles, public verification flow, and CI.
-2. **Identity Vault & Sri Lankan NIC / Passport Engine** - `subject_uuid` provisioning, old/new Sri Lankan NIC and Passport validation/normalization, envelope encryption, and salted `id_commitment` derivation.
-3. **Midnight Compact Contract & Cardano Anchoring** - Compact circuit witness verification and selective disclosure, local Midnight Proof Server + Lace integration, and Cardano Merkle root anchoring / issuer registry / revocation checks.
-4. **Institutional Maker-Checker, Revocation & Full Portal Hardening** - Clerk/Registrar RBAC, `DRAFT` -> `APPROVED` -> `ANCHORED` batch workflow, bulk issuance, `REVOKED` + `superseded_by_cert_id` re-issuance, Issuer/Holder/Verifier UIs, and end-to-end hardening.
-
----
+1. Cryptographic core, baseline PostgreSQL schema and triggers, signed artifacts, public verification, and CI.
+2. Identity vault, Sri Lankan NIC and Passport validation, and salted `id_commitment` derivation.
+3. Midnight Compact circuits, Lace and proof server integration, and Cardano Merkle root anchoring.
+4. Institutional maker-checker workflows, revocation and re-issuance, portal UI, and end-to-end hardening.
 
 ## License
 
-Licensed under the Apache License, Version 2.0.
+Apache License, Version 2.0
