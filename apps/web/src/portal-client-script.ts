@@ -1,27 +1,29 @@
 export function renderSannasaPortalScript(): string {
   return `  <script>
-    let authenticatedActor = null;
-    let roleView = null;
-    let state = { batches: [], certificates: [], disclosureRequests: [] };
-
-    function showBanner(type, msg) {
-      const s = document.getElementById("statusBanner");
-      const e = document.getElementById("errorBanner");
-      s.style.display = "none";
-      e.style.display = "none";
-      if (type === "status") { s.textContent = msg; s.style.display = "block"; }
-      if (type === "error") { e.textContent = msg; e.style.display = "block"; }
-    }
-
     function showHomeView() {
-      if (authenticatedActor) return;
       document.getElementById("homeView").style.display = "block";
       document.getElementById("authGate").style.display = "none";
+      document.getElementById("workspaceControls").style.display = "none";
+    }
+
+    function openPortalWorkspace() {
+      if (!authenticatedActor) {
+        openLoginModalOrCard();
+        return;
+      }
+      document.getElementById("homeView").style.display = "none";
+      document.getElementById("authGate").style.display = "none";
+      document.getElementById("workspaceControls").style.display = "block";
+      switchRole(authenticatedActor.role === "ADMIN" ? "CLERK" : authenticatedActor.role);
     }
 
     function openLoginModalOrCard() {
-      if (authenticatedActor) return;
+      if (authenticatedActor) {
+        openPortalWorkspace();
+        return;
+      }
       document.getElementById("homeView").style.display = "none";
+      document.getElementById("workspaceControls").style.display = "none";
       document.getElementById("authGate").style.display = "block";
       const emailInput = document.getElementById("loginEmail");
       if (emailInput) emailInput.focus();
@@ -29,21 +31,19 @@ export function renderSannasaPortalScript(): string {
 
     function applyAuthenticatedSession(actor) {
       authenticatedActor = actor;
-      document.getElementById("guestActions").style.display = actor ? "none" : "flex";
-      document.getElementById("homeView").style.display = actor ? "none" : "block";
+      document.getElementById("btnOpenLogin").style.display = actor ? "none" : "inline-block";
+      document.getElementById("btnViewPortal").style.display = actor ? "inline-block" : "none";
       document.getElementById("authGate").style.display = "none";
-      document.getElementById("workspaceControls").style.display = actor ? "block" : "none";
-      document.getElementById("sessionActions").style.display = actor ? "flex" : "none";
+
       if (!actor) {
         roleView = null;
-        document.getElementById("actorLabel").textContent = "Not signed in";
-        document.getElementById("roleLabel").textContent = "UNAUTHENTICATED";
-        document.getElementById("activeRoleBadge").textContent = "";
+        document.getElementById("workspaceControls").style.display = "none";
+        document.getElementById("homeView").style.display = "block";
         return;
       }
-      document.getElementById("actorLabel").textContent = actor.displayName || actor.email || actor.userId;
-      document.getElementById("roleLabel").textContent = actor.role;
-      document.getElementById("activeRoleBadge").textContent = actor.role;
+
+      document.getElementById("homeView").style.display = "none";
+      document.getElementById("workspaceControls").style.display = "block";
       switchRole(actor.role === "ADMIN" ? "CLERK" : actor.role);
     }
 
