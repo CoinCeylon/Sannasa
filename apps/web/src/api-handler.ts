@@ -1,6 +1,18 @@
 import { generateKeyPairSync } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  AuthError,
+  type AuthenticatedActor,
+  type AuthService,
+  type UserRole,
+} from "./auth-service.js";
+import {
+  createAuthRouter,
+  type HttpAuthRequest,
+  requireAuth,
+  requireRole,
+} from "./auth-routes.js";
+import {
   type Actor,
   BatchIssuanceOrchestrator,
   type ChainAnchorAdapter,
@@ -387,6 +399,12 @@ function mapErrorStatus(err: unknown): {
   status: number;
   body: Record<string, unknown>;
 } {
+  if (err instanceof AuthError) {
+    return {
+      status: err.statusCode,
+      body: { code: err.code, error: err.message },
+    };
+  }
   if (err instanceof DomainError) {
     const map: Record<string, number> = {
       FORBIDDEN: 403,
@@ -414,10 +432,43 @@ function mapErrorStatus(err: unknown): {
   };
 }
 
+export interface PortalApiOptions {
+  authService?: AuthService;
+  cookieSecure?: boolean;
+}
+
+function toDomainActor(authActor: AuthenticatedActor): Actor {
+  return {
+    id: authActor.userId,
+    role: authActor.role as Actor["role"],
+    institutionId: authActor.institutionId ?? "",
+  };
+}
+
+async function authenticateAndAuthorize(
+  req: IncomingMessage,
+  options: PortalApiOptions | undefined,
+  allowedRoles: UserRole[],
+): Promise<Actor> {
+  if (!options?.authService) {
+    throw new AuthError(401, "UNAUTHENTICATED", "Authentication required.");
+  }
+  const authReq: HttpAuthRequest = {
+    method: (req.method ?? "GET").toUpperCase(),
+    path: req.url ?? "/",
+    headers: req.headers,
+    ip: req.socket?.remoteAddress ?? null,
+  };
+  const authActor = await requireAuth(options.authService, authReq);
+  requireRole(authActor, allowedRoles);
+  return toDomainActor(authActor);
+}
+
 export async function handlePortalApiRequest(
   backend: SannasaPortalBackend,
   req: IncomingMessage,
   res: ServerResponse,
+  options?: PortalApiOptions,
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname;
@@ -428,14 +479,48 @@ export async function handlePortalApiRequest(
   }
 
   try {
+    if (path.startsWith("/api/auth/")) {
+      if (!options?.authService) {
+        sendJson(res, 401, {
+          code: "AUTH_NOT_CONFIGURED",
+          error: "Authentication service is not configured.",
+        });
+        return true;
+      }
+      const body = method === "POST" ? await readJsonBody(req) : undefined;
+      const authRouter = createAuthRouter({
+        authService: options.authService,
+        cookieSecure: options.cookieSecure,
+      });
+      const authRes = await authRouter({
+        method,
+        path: req.url ?? "/",
+        headers: req.headers,
+        body,
+        ip: req.socket?.remoteAddress ?? null,
+      });
+      if (authRes) {
+        const headers: Record<string, string> = {
+          "content-type": "application/json; charset=utf-8",
+          ...authRes.headers,
+        };
+        res.writeHead(authRes.status, headers);
+        res.end(JSON.stringify(authRes.body));
+        return true;
+      }
+    }
+
     if (method === "GET" && path === "/api/state") {
       sendJson(res, 200, backend.getSnapshot());
       return true;
     }
 
     if (method === "POST" && path === "/api/batches/draft-csv") {
+      const actor = await authenticateAndAuthorize(req, options, [
+        "CLERK",
+        "REGISTRAR",
+      ]);
       const body = await readJsonBody(req);
-      const actor = body.actor as Actor;
       const csvText = String(body.csvText ?? "");
       const batch = await backend.draftFromCsv(actor, csvText);
       sendJson(res, 201, { batch });
@@ -443,8 +528,11 @@ export async function handlePortalApiRequest(
     }
 
     if (method === "POST" && path === "/api/batches/draft") {
+      const actor = await authenticateAndAuthorize(req, options, [
+        "CLERK",
+        "REGISTRAR",
+      ]);
       const body = await readJsonBody(req);
-      const actor = body.actor as Actor;
       const rows = (body.rows as RawBatchRowInput[]) ?? [];
       const batch = await backend.draftFromRows(actor, rows);
       sendJson(res, 201, { batch });
@@ -453,8 +541,7 @@ export async function handlePortalApiRequest(
 
     const approveMatch = path.match(/^\/api\/batches\/([^/]+)\/approve$/);
     if (method === "POST" && approveMatch) {
-      const body = await readJsonBody(req);
-      const actor = body.actor as Actor;
+      const actor = await authenticateAndAuthorize(req, options, ["REGISTRAR"]);
       const batch = await backend.approveBatch(
         actor,
         decodeURIComponent(approveMatch[1]),
@@ -465,8 +552,7 @@ export async function handlePortalApiRequest(
 
     const anchorMatch = path.match(/^\/api\/batches\/([^/]+)\/anchor$/);
     if (method === "POST" && anchorMatch) {
-      const body = await readJsonBody(req);
-      const actor = body.actor as Actor;
+      const actor = await authenticateAndAuthorize(req, options, ["REGISTRAR"]);
       const result = await backend.anchorBatch(
         actor,
         decodeURIComponent(anchorMatch[1]),
@@ -479,8 +565,8 @@ export async function handlePortalApiRequest(
       /^\/api\/certificates\/([^/]+)\/revoke-reissue$/,
     );
     if (method === "POST" && revokeMatch) {
+      const actor = await authenticateAndAuthorize(req, options, ["REGISTRAR"]);
       const body = await readJsonBody(req);
-      const actor = body.actor as Actor;
       const revocationReason = String(body.revocationReason ?? "");
       const replacementClaims =
         (body.replacementClaims as Record<string, unknown>) ?? {};
@@ -497,6 +583,7 @@ export async function handlePortalApiRequest(
       /^\/api\/disclosure-requests\/([^/]+)\/respond$/,
     );
     if (method === "POST" && disclosureMatch) {
+      await authenticateAndAuthorize(req, options, ["HOLDER"]);
       const body = await readJsonBody(req);
       const decision = body.decision === "APPROVED" ? "APPROVED" : "DECLINED";
       const proofPayload = body.proofPayload as
