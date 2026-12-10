@@ -1,3 +1,4 @@
+import { renderClerkWorkspaceHtml } from "./portal-clerk.js";
 import { renderSannasaPortalScript } from "./portal-client-script.js";
 import { renderSannasaHomeSectionHtml } from "./portal-home.js";
 import { renderSannasaNavbarHtml } from "./portal-navbar.js";
@@ -40,72 +41,46 @@ ${renderSannasaHomeSectionHtml()}
   </div>
 
   <div id="workspaceControls" style="display:none;">
-  <div id="issuerSection">
-    <form id="clerkForm" class="card" onsubmit="handleDraftBatch(event)">
-      <h2>Bulk CSV / API Batch Ingestion (Clerk)</h2>
-      <label>
-        Upload CSV File (Optional)
-        <input type="file" id="csvFile" accept=".csv,text/csv" onchange="loadCsvFile(event)" />
-      </label>
-      <label>
-        Optional Verified Identifier Input (In-Memory Only &mdash; Never Persisted to Browser Storage)
-        <input type="password" id="ephemeralId" autocomplete="off" placeholder="Raw NIC/Passport is cleared immediately and never stored" />
-      </label>
-      <label>
-        Batch CSV Payload (mapped to <code>subject_uuid</code> &amp; <code>id_commitment</code>)
-        <textarea id="csvInput" rows="5">subject_uuid,id_commitment,credential_type,claims_json
-subj-lk-001,commit:9f86d081884c7d659a2feaa0c55ad015,NATIONAL_EXAM_RESULT,{"subject":"GCE A/L ICT","grade":"A","year":"2026"}
-subj-lk-002,commit:4b227777d4dd1fc61c6f884f48641d02,DEGREE_ATTESTATION,{"degree":"BSc Computer Science","honours":"First Class","year":"2026"}</textarea>
-      </label>
-      <button type="submit" class="primary">Submit &amp; Create DRAFT Batch</button>
-    </form>
+    <div id="issuerSection">
+      ${renderClerkWorkspaceHtml()}
 
-    <div class="card">
-      <h2>Issuance Batches (Server-Backed Maker-Checker Workflow)</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Batch ID</th>
-            <th>Status</th>
-            <th>Maker</th>
-            <th>Checker</th>
-            <th>Items</th>
-            <th>Anchor &amp; Merkle Root</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="batchesBody"></tbody>
-      </table>
+      <form id="registrarRevokeForm" class="card" style="display:none;" onsubmit="handleRevokeAndReissue(event)">
+        <h2>Revoke &amp; Re-issue Credential (Immutable History)</h2>
+        <label>
+          Target Certificate ID
+          <select id="certSelect"></select>
+        </label>
+        <label>
+          Revocation Reason
+          <input type="text" id="revocationReason" value="Clerical grade update" />
+        </label>
+        <label>
+          Replacement Claim Update (JSON)
+          <input type="text" id="replacementClaimsJson" value='{"grade":"A+"}' />
+        </label>
+        <button type="submit" class="primary">Revoke &amp; Re-issue Replacement</button>
+      </form>
     </div>
 
-    <form id="registrarRevokeForm" class="card" style="display:none;" onsubmit="handleRevokeAndReissue(event)">
-      <h2>Revoke &amp; Re-issue Credential (Immutable History)</h2>
-      <label>
-        Target Certificate ID
-        <select id="certSelect"></select>
-      </label>
-      <label>
-        Revocation Reason
-        <input type="text" id="revocationReason" value="Clerical grade update" />
-      </label>
-      <label>
-        Replacement Claim Update (JSON)
-        <input type="text" id="replacementClaimsJson" value='{"grade":"A+"}' />
-      </label>
-      <button type="submit" class="primary">Revoke &amp; Re-issue Replacement</button>
-    </form>
-  </div>
-
-  <div id="holderSection" style="display:none;">
-    <div class="card">
-      <h2>Holder Credential Vault (Subject: <code>subj-lk-001</code>)</h2>
-      <div id="holderCerts"></div>
+    <div id="holderSection" style="display:none;">
+      <div class="role-context-bar" style="margin-bottom:16px;">
+        <div>
+          <strong>Holder Credential Wallet</strong>
+          <p class="muted" style="margin:2px 0 0;">
+            View your blockchain-anchored certificates and generate privacy-preserving share links for anyone to verify.
+          </p>
+        </div>
+        <span class="badge status-anchored">Subject: <span id="holderSubjectLabel">subj-lk-001</span></span>
+      </div>
+      <div class="card">
+        <h2>My Certificates</h2>
+        <div id="holderCerts"></div>
+      </div>
+      <div class="card tech-only">
+        <h2>Lace Selective-Disclosure Consent Prompts</h2>
+        <div id="laceRequests"></div>
+      </div>
     </div>
-    <div class="card">
-      <h2>Lace Selective-Disclosure Consent Prompts</h2>
-      <div id="laceRequests"></div>
-    </div>
-  </div>
   </div>
 
 ${renderSannasaPortalScript()}

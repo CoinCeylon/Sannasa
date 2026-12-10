@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   AuthError,
@@ -99,6 +99,15 @@ export class SannasaPortalBackend {
     string,
     SelectiveDisclosureRequest
   >();
+  private readonly sharedCredentials = new Map<
+    string,
+    {
+      shareToken: string;
+      certId: string;
+      disclosedClaims: Record<string, unknown>;
+      createdAt: string;
+    }
+  >();
   private syncedAuditCount = 0;
 
   private readonly defaultInstitution = {
@@ -108,6 +117,7 @@ export class SannasaPortalBackend {
     allowedCredentialTypes: [
       "NATIONAL_EXAM_RESULT",
       "DEGREE_ATTESTATION",
+      "PROFESSIONAL_LICENSE",
       "OFFICIAL_CHARTER",
     ],
   };
@@ -218,30 +228,45 @@ export class SannasaPortalBackend {
   }
 
   public async draftFromCsv(actor: Actor, csvText: string) {
+    const { parseCsvBatchRows } =
+      await import("../../../packages/core/src/batch-ingestion.js");
+    const parsedRows = parseCsvBatchRows(csvText);
     const batch = this.orchestrator.draftBatchFromCsv(
       actor,
       this.defaultInstitution.id,
       csvText,
     );
+    batch.items.forEach((item, idx) => {
+      const claims = parsedRows[idx]?.claims;
+      if (claims) {
+        this.claimsByPayloadHash.set(item.payloadHash, claims);
+        this.claimsByPayloadHash.set(
+          `${item.subjectUuid}:${item.credentialType}`,
+          claims,
+        );
+      }
+    });
     this.batches.set(batch.id, batch);
     await this.syncPersistence(batch);
     return batch;
   }
 
   public async draftFromRows(actor: Actor, rows: RawBatchRowInput[]) {
-    for (const row of rows) {
-      if (row.claims) {
-        this.claimsByPayloadHash.set(
-          `${row.subjectUuid ?? ""}:${row.credentialType}`,
-          row.claims,
-        );
-      }
-    }
     const batch = this.orchestrator.draftBatchFromRows(
       actor,
       this.defaultInstitution.id,
       rows,
     );
+    batch.items.forEach((item, idx) => {
+      const claims = rows[idx]?.claims;
+      if (claims) {
+        this.claimsByPayloadHash.set(item.payloadHash, claims);
+        this.claimsByPayloadHash.set(
+          `${item.subjectUuid}:${item.credentialType}`,
+          claims,
+        );
+      }
+    });
     this.batches.set(batch.id, batch);
     await this.syncPersistence(batch);
     return batch;
@@ -252,6 +277,11 @@ export class SannasaPortalBackend {
     this.batches.set(updated.id, updated);
     await this.syncPersistence(updated);
     return updated;
+  }
+
+  public async approveAndAnchorBatch(actor: Actor, batchId: string) {
+    await this.approveBatch(actor, batchId);
+    return this.anchorBatch(actor, batchId);
   }
 
   public async anchorBatch(actor: Actor, batchId: string) {
@@ -268,13 +298,15 @@ export class SannasaPortalBackend {
     this.batches.set(anchored.batch.id, anchored.batch);
 
     const enrichedCerts = anchored.certificates.map((cert) => {
-      const claims = this.claimsByPayloadHash.get(
-        `${cert.subjectUuid}:${cert.credentialType}`,
-      ) ?? {
-        credentialType: cert.credentialType,
-        batchId: cert.batchId,
-        verifiedSubjectUuid: cert.subjectUuid,
-      };
+      const claims =
+        this.claimsByPayloadHash.get(cert.payloadHash) ??
+        this.claimsByPayloadHash.get(
+          `${cert.subjectUuid}:${cert.credentialType}`,
+        ) ?? {
+          credentialType: cert.credentialType,
+          batchId: cert.batchId,
+          verifiedSubjectUuid: cert.subjectUuid,
+        };
       const enriched = {
         ...cert,
         merkleProof: anchored.proofsBySubjectUuid[cert.subjectUuid] ?? [],
@@ -375,6 +407,114 @@ export class SannasaPortalBackend {
       req.proofPayload = proofPayload;
     }
     return req;
+  }
+
+  public createShareLink(
+    actor: Actor,
+    certId: string,
+    selectedClaimKeys?: string[],
+  ) {
+    const cert = this.certificates.get(certId);
+    if (!cert) {
+      throw new DomainError("NOT_FOUND", `Certificate ${certId} not found`);
+    }
+    if (cert.status !== "ACTIVE") {
+      throw new DomainError(
+        "INVALID_STATE",
+        `Only ACTIVE certificates can be shared (current status: ${cert.status})`,
+      );
+    }
+
+    const sourceClaims = cert.claims ?? {};
+    const disclosedClaims: Record<string, unknown> = {};
+    const keys =
+      Array.isArray(selectedClaimKeys) && selectedClaimKeys.length > 0
+        ? selectedClaimKeys
+        : Object.keys(sourceClaims);
+
+    for (const key of keys) {
+      if (key in sourceClaims) {
+        disclosedClaims[key] = sourceClaims[key];
+      }
+    }
+
+    const shareToken = `share_${randomBytes(10).toString("hex")}`;
+    const createdAt = new Date().toISOString();
+    const record = {
+      shareToken,
+      certId: cert.id,
+      disclosedClaims,
+      createdAt,
+    };
+    this.sharedCredentials.set(shareToken, record);
+
+    return {
+      ...record,
+      sharedBy: actor.id,
+    };
+  }
+
+  public verifyCertificatePublic(
+    certIdOrPayloadHash: string,
+    shareToken?: string,
+  ) {
+    const query = certIdOrPayloadHash.trim();
+    let cert = this.certificates.get(query);
+    if (!cert) {
+      for (const candidate of this.certificates.values()) {
+        if (candidate.payloadHash === query) {
+          cert = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!cert) {
+      return null;
+    }
+
+    const batch = this.batches.get(cert.batchId);
+    const isAnchored = batch?.status === "ANCHORED" && Boolean(batch.merkleRoot);
+    const status =
+      cert.status === "REVOKED"
+        ? "REVOKED"
+        : cert.status === "ACTIVE" && isAnchored
+          ? "VALID"
+          : "INVALID";
+
+    let disclosedClaims: Record<string, unknown> | null = null;
+    if (shareToken) {
+      const share = this.sharedCredentials.get(shareToken.trim());
+      if (share && share.certId === cert.id) {
+        disclosedClaims = share.disclosedClaims;
+      }
+    }
+
+    return {
+      status,
+      certId: cert.id,
+      credentialType: cert.credentialType,
+      payloadHash: cert.payloadHash,
+      issuedAt: cert.issuedAt,
+      issuer: {
+        id: this.defaultInstitution.id,
+        name: this.defaultInstitution.name,
+        trustTier: this.defaultInstitution.trustTier,
+      },
+      anchor: {
+        batchId: cert.batchId,
+        batchStatus: batch?.status ?? null,
+        merkleRoot: batch?.merkleRoot ?? null,
+        merkleRootValid: Boolean(isAnchored),
+        cardanoTxHash: batch?.cardanoTxHash ?? null,
+        midnightTxHash: batch?.midnightTxHash ?? null,
+        anchoredAt: batch?.anchoredAt ?? null,
+      },
+      revocationReason: cert.revocationReason ?? null,
+      supersededByCertId: cert.supersededByCertId ?? null,
+      disclosedClaims,
+      verifiedAt: new Date().toISOString(),
+    };
   }
 }
 
@@ -515,6 +655,64 @@ export async function handlePortalApiRequest(
       return true;
     }
 
+    const verifyGetMatch = path.match(/^\/api\/verify\/([^/]+)$/);
+    if (method === "GET" && verifyGetMatch) {
+      const shareToken = url.searchParams.get("share") ?? undefined;
+      const result = backend.verifyCertificatePublic(
+        decodeURIComponent(verifyGetMatch[1]),
+        shareToken,
+      );
+      if (!result) {
+        sendJson(res, 404, {
+          status: "NOT_FOUND",
+          error: "Certificate not found",
+        });
+        return true;
+      }
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/verify") {
+      const body = await readJsonBody(req);
+      const target = String(body.certId ?? body.payloadHash ?? "").trim();
+      const shareToken =
+        typeof body.shareToken === "string" ? body.shareToken : undefined;
+      if (!target) {
+        sendJson(res, 400, {
+          code: "INVALID_REQUEST",
+          error: "Certificate ID or payload hash is required.",
+        });
+        return true;
+      }
+      const result = backend.verifyCertificatePublic(target, shareToken);
+      if (!result) {
+        sendJson(res, 404, {
+          status: "NOT_FOUND",
+          error: "Certificate not found",
+        });
+        return true;
+      }
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    const shareMatch = path.match(/^\/api\/certificates\/([^/]+)\/share$/);
+    if (method === "POST" && shareMatch) {
+      const actor = await authenticateAndAuthorize(req, options, ["HOLDER"]);
+      const body = await readJsonBody(req);
+      const selectedClaims = Array.isArray(body.selectedClaims)
+        ? body.selectedClaims.map(String)
+        : undefined;
+      const share = backend.createShareLink(
+        actor,
+        decodeURIComponent(shareMatch[1]),
+        selectedClaims,
+      );
+      sendJson(res, 201, share);
+      return true;
+    }
+
     if (method === "POST" && path === "/api/batches/draft-csv") {
       const actor = await authenticateAndAuthorize(req, options, [
         "CLERK",
@@ -547,6 +745,19 @@ export async function handlePortalApiRequest(
         decodeURIComponent(approveMatch[1]),
       );
       sendJson(res, 200, { batch });
+      return true;
+    }
+
+    const approveAndAnchorMatch = path.match(
+      /^\/api\/batches\/([^/]+)\/approve-and-anchor$/,
+    );
+    if (method === "POST" && approveAndAnchorMatch) {
+      const actor = await authenticateAndAuthorize(req, options, ["REGISTRAR"]);
+      const result = await backend.approveAndAnchorBatch(
+        actor,
+        decodeURIComponent(approveAndAnchorMatch[1]),
+      );
+      sendJson(res, 200, result);
       return true;
     }
 

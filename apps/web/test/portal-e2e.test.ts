@@ -293,4 +293,244 @@ describe("Issue #21 E2E: Bulk CSV Issuance, Maker-Checker, Revoke/Re-issue & Hol
     assert.equal(html.includes("localStorage.setItem"), false);
     assert.equal(html.includes("sessionStorage.setItem"), false);
   });
+
+  it("executes Clerk single-certificate draft -> Registrar approve-and-anchor to Midnight + Cardano", async () => {
+    const draftRes = await fetch(`${baseUrl}/api/batches/draft`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${clerkToken}`,
+      },
+      body: JSON.stringify({
+        rows: [
+          {
+            subjectUuid: "subj-lk-999",
+            verifiedIdentifier: "199912345678",
+            credentialType: "PROFESSIONAL_LICENSE",
+            claims: {
+              license_title: "Chartered Engineer",
+              status: "ACTIVE",
+              valid_until: "2028-12-31",
+            },
+          },
+        ],
+      }),
+    });
+    assert.equal(draftRes.status, 201);
+    const { batch: draft } = (await draftRes.json()) as {
+      batch: {
+        id: string;
+        status: string;
+        items: Array<{ subjectUuid: string; idCommitment: string; credentialType: string }>;
+      };
+    };
+    assert.equal(draft.status, "DRAFT");
+    assert.equal(draft.items.length, 1);
+    assert.equal(draft.items[0].subjectUuid, "subj-lk-999");
+    assert.ok(draft.items[0].idCommitment.startsWith("commit:"));
+
+    // Clerk cannot approve & anchor their own draft
+    const forbiddenRes = await fetch(
+      `${baseUrl}/api/batches/${draft.id}/approve-and-anchor`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${clerkToken}`,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(forbiddenRes.status, 403);
+
+    // Registrar approves and immediately anchors to Midnight + Cardano
+    const approveAnchorRes = await fetch(
+      `${baseUrl}/api/batches/${draft.id}/approve-and-anchor`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${registrarToken}`,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(approveAnchorRes.status, 200);
+    const anchored = (await approveAnchorRes.json()) as {
+      batch: {
+        id: string;
+        status: string;
+        approvedBy: string;
+        merkleRoot: string;
+        cardanoTxHash: string;
+        midnightTxHash: string;
+      };
+      certificates: Array<{
+        id: string;
+        status: string;
+        subjectUuid: string;
+        credentialType: string;
+        claims: Record<string, unknown>;
+      }>;
+    };
+
+    assert.equal(anchored.batch.status, "ANCHORED");
+    assert.equal(anchored.batch.approvedBy, "reg-1");
+    assert.ok(anchored.batch.merkleRoot.length > 0);
+    assert.ok(anchored.batch.cardanoTxHash.startsWith("cardano_tx_"));
+    assert.ok(anchored.batch.midnightTxHash.startsWith("midnight_tx_"));
+    assert.equal(anchored.certificates.length, 1);
+    assert.equal(anchored.certificates[0].status, "ACTIVE");
+    assert.equal(anchored.certificates[0].credentialType, "PROFESSIONAL_LICENSE");
+    assert.deepEqual(anchored.certificates[0].claims, {
+      license_title: "Chartered Engineer",
+      status: "ACTIVE",
+      valid_until: "2028-12-31",
+    });
+
+    // Verify UI & theme wiring
+    const [htmlRes, cssRes] = await Promise.all([
+      fetch(`${baseUrl}/`),
+      fetch(`${baseUrl}/theme.css`),
+    ]);
+    assert.equal(htmlRes.status, 200);
+    assert.equal(cssRes.status, 200);
+    const html = await htmlRes.text();
+    const css = await cssRes.text();
+
+    assert.ok(html.includes("singleCertForm"));
+    assert.ok(html.includes("approveAndAnchorBatch"));
+    assert.ok(html.includes("loadCsvFile"));
+    assert.ok(html.includes("publicVerifierCard"));
+    assert.ok(html.includes("setUiMode"));
+    assert.ok(html.includes("shareCertificate"));
+    assert.equal(html.includes("handleCsvUploadWithPreview"), false);
+    assert.equal(html.includes("localStorage.setItem"), false);
+    assert.equal(html.includes("sessionStorage.setItem"), false);
+    assert.ok(css.includes("--shadow-brutal"));
+    assert.ok(css.includes("body:not(.tech-mode) .tech-only"));
+    assert.ok(css.includes(".kpi-strip"));
+    assert.ok(css.includes(".split-layout"));
+    assert.ok(css.includes(".badge.status-anchored"));
+  });
+
+  it("allows Holder to share a certificate and anyone on the internet to verify it without signing in", async () => {
+    // 1. Clerk creates a certificate draft for subj-lk-001
+    const draftRes = await fetch(`${baseUrl}/api/batches/draft`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${clerkToken}`,
+      },
+      body: JSON.stringify({
+        rows: [
+          {
+            subjectUuid: "subj-lk-001",
+            credentialType: "DEGREE_ATTESTATION",
+            claims: {
+              degree: "BSc Computer Science",
+              honours: "First Class",
+              year: "2026",
+            },
+          },
+        ],
+      }),
+    });
+    assert.equal(draftRes.status, 201);
+    const { batch: draft } = (await draftRes.json()) as {
+      batch: { id: string };
+    };
+
+    // 2. Registrar approves and anchors to Midnight + Cardano
+    const approveAnchorRes = await fetch(
+      `${baseUrl}/api/batches/${draft.id}/approve-and-anchor`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${registrarToken}`,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(approveAnchorRes.status, 200);
+    const anchored = (await approveAnchorRes.json()) as {
+      certificates: Array<{ id: string; payloadHash: string }>;
+    };
+    const certId = anchored.certificates[0].id;
+    const payloadHash = anchored.certificates[0].payloadHash;
+
+    // 3. Holder generates a shareable verification link
+    const shareRes = await fetch(
+      `${baseUrl}/api/certificates/${encodeURIComponent(certId)}/share`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${holderToken}`,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(shareRes.status, 201);
+    const shareBody = (await shareRes.json()) as {
+      shareToken: string;
+      certId: string;
+      disclosedClaims: Record<string, unknown>;
+    };
+    assert.ok(shareBody.shareToken.startsWith("share_"));
+    assert.equal(shareBody.certId, certId);
+
+    // 4. Unauthenticated public user verifies by certId (no auth header!)
+    const publicVerifyRes = await fetch(
+      `${baseUrl}/api/verify/${encodeURIComponent(certId)}`,
+    );
+    assert.equal(publicVerifyRes.status, 200);
+    const publicVerifyBody = (await publicVerifyRes.json()) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(publicVerifyBody.status, "VALID");
+    assert.equal("subjectUuid" in publicVerifyBody, false);
+    assert.equal("idCommitment" in publicVerifyBody, false);
+    assert.equal(publicVerifyBody.disclosedClaims, null);
+
+    // 5. Unauthenticated public user verifies with Holder's share token
+    const sharedVerifyRes = await fetch(
+      `${baseUrl}/api/verify/${encodeURIComponent(certId)}?share=${encodeURIComponent(shareBody.shareToken)}`,
+    );
+    assert.equal(sharedVerifyRes.status, 200);
+    const sharedVerifyBody = (await sharedVerifyRes.json()) as {
+      status: string;
+      disclosedClaims: Record<string, unknown>;
+      anchor: {
+        merkleRootValid: boolean;
+        cardanoTxHash: string;
+        midnightTxHash: string;
+      };
+    };
+    assert.equal(sharedVerifyBody.status, "VALID");
+    assert.equal(sharedVerifyBody.anchor.merkleRootValid, true);
+    assert.ok(sharedVerifyBody.anchor.cardanoTxHash.startsWith("cardano_tx_"));
+    assert.ok(sharedVerifyBody.anchor.midnightTxHash.startsWith("midnight_tx_"));
+    assert.deepEqual(sharedVerifyBody.disclosedClaims, {
+      degree: "BSc Computer Science",
+      honours: "First Class",
+      year: "2026",
+    });
+
+    // 6. Unauthenticated POST /api/verify by payloadHash works too
+    const postVerifyRes = await fetch(`${baseUrl}/api/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ payloadHash }),
+    });
+    assert.equal(postVerifyRes.status, 200);
+    const postVerifyBody = (await postVerifyRes.json()) as { status: string };
+    assert.equal(postVerifyBody.status, "VALID");
+
+    // 7. Unknown certificate returns 404 NOT_FOUND
+    const notFoundRes = await fetch(`${baseUrl}/api/verify/cert-does-not-exist`);
+    assert.equal(notFoundRes.status, 404);
+  });
 });
