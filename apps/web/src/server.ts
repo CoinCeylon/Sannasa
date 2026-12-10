@@ -1,8 +1,59 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { extname, resolve, sep } from "node:path";
 import { Pool } from "pg";
 import { handlePortalApiRequest, SannasaPortalBackend } from "./api-handler.js";
 import { AuthService, type SqlClient } from "./auth-service.js";
 import { renderSannasaPortalHtml } from "./portal.js";
+
+const PUBLIC_DIR =
+  [
+    resolve(import.meta.dirname, "..", "public"),
+    resolve(import.meta.dirname, "..", "..", "..", "..", "apps", "web", "public"),
+  ].find((dir) => existsSync(dir)) ??
+  resolve(import.meta.dirname, "..", "public");
+
+const MIME_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+};
+
+async function tryServeStaticAsset(
+  urlPath: string,
+): Promise<{ body: Buffer; contentType: string } | null> {
+  if (!urlPath) return null;
+  const cleanPath = urlPath.split("?")[0] ?? "";
+  let relativeAssetPath: string | null = null;
+
+  if (cleanPath === "/theme.css") {
+    relativeAssetPath = "theme.css";
+  } else if (cleanPath.startsWith("/assets/")) {
+    relativeAssetPath = cleanPath.slice(1);
+  }
+
+  if (!relativeAssetPath) return null;
+
+  const fullPath = resolve(PUBLIC_DIR, relativeAssetPath);
+  if (!fullPath.startsWith(PUBLIC_DIR + sep)) {
+    return null;
+  }
+
+  const ext = extname(fullPath).toLowerCase();
+  const contentType = MIME_TYPES[ext];
+  if (!contentType) return null;
+
+  try {
+    const body = await readFile(fullPath);
+    return { body, contentType };
+  } catch {
+    return null;
+  }
+}
 
 export interface PortalServerOptions {
   backend?: SannasaPortalBackend;
@@ -41,7 +92,9 @@ export function createPortalServer(
     }
     const sqlClient: SqlClient =
       options.sqlClient ??
-      (new Pool({ connectionString: process.env.DATABASE_URL }) as unknown as SqlClient);
+      (new Pool({
+        connectionString: process.env.DATABASE_URL,
+      }) as unknown as SqlClient);
     authService = new AuthService({
       db: sqlClient,
       accessTokenSecret: secret,
@@ -57,6 +110,16 @@ export function createPortalServer(
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+
+    const staticAsset = await tryServeStaticAsset(req.url ?? "");
+    if (staticAsset) {
+      res.writeHead(200, {
+        "content-type": staticAsset.contentType,
+        "cache-control": "no-cache",
+      });
+      res.end(staticAsset.body);
       return;
     }
 
