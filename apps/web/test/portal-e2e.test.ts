@@ -80,6 +80,52 @@ class InMemoryE2EAuthSqlClient implements SqlClient {
       return { rows: [] as unknown as T[], rowCount: 1 };
     }
 
+    if (q.startsWith("select id, email, display_name, role, institution_id, subject_id, status from users")) {
+      return {
+        rows: this.users.map((u) => ({ ...u })) as unknown as T[],
+      };
+    }
+
+    if (q.startsWith("select id, email, display_name, subject_id from users where role = 'holder'")) {
+      return {
+        rows: this.users
+          .filter((u) => u.role === "HOLDER" && u.status === "ACTIVE" && u.subject_id)
+          .map((u) => ({ ...u })) as unknown as T[],
+      };
+    }
+
+    if (q.startsWith("select id from users where subject_id = $1")) {
+      const sid = String(params[0]);
+      const found = this.users.find((u) => u.subject_id === sid && u.status === "ACTIVE");
+      return { rows: (found ? [{ id: found.id }] : []) as unknown as T[] };
+    }
+
+    if (q.startsWith("select id from users where email = $1")) {
+      const email = String(params[0]).toLowerCase();
+      const found = this.users.find((u) => u.email === email);
+      return { rows: (found ? [{ id: found.id }] : []) as unknown as T[] };
+    }
+
+    if (q.startsWith("insert into users")) {
+      const [id, email, display_name, password_hash, role, institution_id, subject_id] =
+        params as [string, string, string, string, UserRecord["role"], string | null, string | null];
+      this.users.push({
+        id,
+        email,
+        display_name,
+        password_hash,
+        role,
+        institution_id,
+        subject_id,
+        status: "ACTIVE",
+        mfa_enabled: false,
+        failed_login_attempts: 0,
+        locked_until: null,
+        last_login_at: null,
+      });
+      return { rows: [] as unknown as T[], rowCount: 1 };
+    }
+
     throw new Error(`Unhandled SQL in InMemoryE2EAuthSqlClient: ${q}`);
   }
 }
@@ -95,6 +141,7 @@ describe("Issue #21 E2E: Bulk CSV Issuance, Maker-Checker, Revoke/Re-issue & Hol
   let clerkToken = "";
   let registrarToken = "";
   let holderToken = "";
+  let adminToken = "";
 
   before(async () => {
     const passwordHash = await hashPassword("SannasaE2E!2026");
@@ -141,6 +188,20 @@ describe("Issue #21 E2E: Bulk CSV Issuance, Maker-Checker, Revoke/Re-issue & Hol
         locked_until: null,
         last_login_at: null,
       },
+      {
+        id: "admin-1",
+        email: "admin@sannasa.lk",
+        display_name: "System Admin",
+        password_hash: passwordHash,
+        role: "ADMIN",
+        institution_id: null,
+        subject_id: null,
+        status: "ACTIVE",
+        mfa_enabled: false,
+        failed_login_attempts: 0,
+        locked_until: null,
+        last_login_at: null,
+      },
     );
 
     await new Promise<void>((resolve) => {
@@ -165,6 +226,7 @@ describe("Issue #21 E2E: Bulk CSV Issuance, Maker-Checker, Revoke/Re-issue & Hol
     clerkToken = await login("clerk@sannasa.lk");
     registrarToken = await login("registrar@sannasa.lk");
     holderToken = await login("holder@sannasa.lk");
+    adminToken = await login("admin@sannasa.lk");
   });
 
   after(async () => {
@@ -294,7 +356,77 @@ describe("Issue #21 E2E: Bulk CSV Issuance, Maker-Checker, Revoke/Re-issue & Hol
     assert.equal(html.includes("sessionStorage.setItem"), false);
   });
 
-  it("executes Clerk single-certificate draft -> Registrar approve-and-anchor to Midnight + Cardano", async () => {
+  it("executes Admin add user -> Clerk cannot draft for non-existent user -> Clerk drafts for registered user -> Registrar approve-and-anchor", async () => {
+    // Non-admin cannot create users
+    const forbiddenCreate = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${clerkToken}`,
+      },
+      body: JSON.stringify({
+        email: "unauth@sannasa.lk",
+        displayName: "Unauth",
+        password: "Password123!",
+        role: "HOLDER",
+      }),
+    });
+    assert.equal(forbiddenCreate.status, 403);
+
+    // Admin creates a new Holder user subj-lk-999
+    const createRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        email: "nimal@sannasa.lk",
+        displayName: "Nimal Perera",
+        password: "NimalPass123!",
+        role: "HOLDER",
+        subjectId: "subj-lk-999",
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdBody = (await createRes.json()) as {
+      user: { subjectId: string; role: string };
+    };
+    assert.equal(createdBody.user.subjectId, "subj-lk-999");
+    assert.equal(createdBody.user.role, "HOLDER");
+
+    // Clerk fetches registered subjects
+    const subjectsRes = await fetch(`${baseUrl}/api/subjects`, {
+      headers: { authorization: `Bearer ${clerkToken}` },
+    });
+    assert.equal(subjectsRes.status, 200);
+    const subjectsBody = (await subjectsRes.json()) as {
+      subjects: Array<{ subjectId: string }>;
+    };
+    assert.ok(subjectsBody.subjects.some((s) => s.subjectId === "subj-lk-999"));
+
+    // Clerk cannot draft for a non-existent user
+    const badDraftRes = await fetch(`${baseUrl}/api/batches/draft`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${clerkToken}`,
+      },
+      body: JSON.stringify({
+        rows: [
+          {
+            subjectUuid: "subj-does-not-exist",
+            credentialType: "PROFESSIONAL_LICENSE",
+            claims: { license_title: "Ghost" },
+          },
+        ],
+      }),
+    });
+    assert.equal(badDraftRes.status, 400);
+    const badDraftBody = (await badDraftRes.json()) as { code: string };
+    assert.equal(badDraftBody.code, "SUBJECT_NOT_FOUND");
+
+    // Clerk drafts for the registered user subj-lk-999
     const draftRes = await fetch(`${baseUrl}/api/batches/draft`, {
       method: "POST",
       headers: {

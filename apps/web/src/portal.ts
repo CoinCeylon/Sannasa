@@ -62,6 +62,74 @@ ${renderSannasaHomeSectionHtml()}
       </form>
     </div>
 
+    <div id="adminSection" style="display:none;">
+      <div class="role-context-bar" style="margin-bottom:16px;">
+        <div>
+          <strong>Admin User Management</strong>
+          <p class="muted" style="margin:2px 0 0;">
+            Register Holders, Clerks, Registrars, and Admins. Clerks can only issue certificates to existing registered Holders.
+          </p>
+        </div>
+        <span class="badge neutral">ADMIN</span>
+      </div>
+
+      <div class="card">
+        <h2>Add New User</h2>
+        <form id="adminAddUserForm" onsubmit="handleAdminAddUser(event)">
+          <div class="field-row">
+            <label>
+              Display Name
+              <input type="text" id="adminNewName" required placeholder="e.g., Nimal Perera" oninput="suggestAdminSubjectId()" />
+            </label>
+            <label>
+              Email
+              <input type="email" id="adminNewEmail" required placeholder="nimal@sannasa.lk" />
+            </label>
+          </div>
+          <div class="field-row">
+            <label>
+              Password (min 8 chars)
+              <input type="password" id="adminNewPassword" required minlength="8" autocomplete="new-password" />
+            </label>
+            <label>
+              Role
+              <select id="adminNewRole" onchange="toggleAdminSubjectField()">
+                <option value="HOLDER">HOLDER (Citizen / Student)</option>
+                <option value="CLERK">CLERK (Drafts Certificates)</option>
+                <option value="REGISTRAR">REGISTRAR (Approves &amp; Anchors)</option>
+                <option value="ADMIN">ADMIN (Manages Users)</option>
+              </select>
+            </label>
+          </div>
+          <label id="adminSubjectIdRow">
+            Subject ID (Optional for Holder &mdash; auto-generated if blank)
+            <input type="text" id="adminNewSubjectId" placeholder="e.g., subj-lk-002" />
+          </label>
+          <div class="action-bar">
+            <button type="submit" id="adminAddUserBtn" class="primary">Create User</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Registered Users</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Subject ID</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="adminUsersBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
     <div id="holderSection" style="display:none;">
       <div class="role-context-bar" style="margin-bottom:16px;">
         <div>

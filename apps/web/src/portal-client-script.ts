@@ -43,7 +43,8 @@ export function renderSannasaPortalScript(): string {
     }
 
     function resolveRoleView(role) {
-      if (role === "CLERK" || role === "ADMIN") return "CLERK";
+      if (role === "ADMIN") return "ADMIN";
+      if (role === "CLERK") return "CLERK";
       if (role === "REGISTRAR") return "REGISTRAR";
       if (role === "HOLDER") return "HOLDER";
       return "CLERK";
@@ -269,7 +270,128 @@ export function renderSannasaPortalScript(): string {
     async function refreshState() {
       const res = await fetch("/api/state");
       state = await res.json();
+
+      if (roleView === "CLERK" || roleView === "REGISTRAR") {
+        await refreshSubjectsDropdown();
+      }
+      if (roleView === "ADMIN") {
+        await refreshAdminUsers();
+      }
+
       render();
+    }
+
+    async function refreshSubjectsDropdown() {
+      const input = document.getElementById("singleSubjectUuid");
+      const datalist = document.getElementById("registeredSubjectsList");
+      const hint = document.getElementById("noSubjectsHint");
+      if (!input || !datalist) return;
+      try {
+        const res = await fetch("/api/subjects");
+        if (!res.ok) return;
+        const data = await res.json();
+        const subjects = data.subjects || [];
+        if (!subjects.length) {
+          datalist.innerHTML = "";
+          if (hint) hint.style.display = "block";
+        } else {
+          if (hint) hint.style.display = "none";
+          datalist.innerHTML = subjects.map(s =>
+            '<option value="' + escapeAttr(s.subjectId) + '">' +
+              escapeAttr(s.displayName) + " (" + escapeAttr(s.email) + ")" +
+            "</option>"
+          ).join("");
+          if (!input.value && subjects[0]) {
+            input.value = subjects[0].subjectId;
+          }
+        }
+        updateSinglePreview();
+      } catch {
+        // Ignore transient fetch errors
+      }
+    }
+
+    function suggestAdminSubjectId() {
+      const nameEl = document.getElementById("adminNewName");
+      const subEl = document.getElementById("adminNewSubjectId");
+      if (!nameEl || !subEl) return;
+      if (subEl.dataset.manual === "true") return;
+      const slug = nameEl.value
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 24);
+      subEl.value = slug ? "subj-lk-" + slug : "";
+    }
+
+    function toggleAdminSubjectField() {
+      const roleEl = document.getElementById("adminNewRole");
+      const row = document.getElementById("adminSubjectIdRow");
+      if (!roleEl || !row) return;
+      row.style.display = roleEl.value === "HOLDER" ? "block" : "none";
+    }
+
+    async function refreshAdminUsers() {
+      const tbody = document.getElementById("adminUsersBody");
+      if (!tbody) return;
+      const res = await fetch("/api/admin/users");
+      if (!res.ok) return;
+      const data = await res.json();
+      const users = data.users || [];
+      if (!users.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No users found.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = users.map(u => \`
+        <tr>
+          <td><strong>\${escapeAttr(u.displayName)}</strong></td>
+          <td>\${escapeAttr(u.email)}</td>
+          <td><span class="badge neutral">\${escapeAttr(u.role)}</span></td>
+          <td>\${u.subjectId ? "<code>" + escapeAttr(u.subjectId) + "</code>" : "&mdash;"}</td>
+          <td><span class="badge status-active">\${escapeAttr(u.status)}</span></td>
+        </tr>
+      \`).join("");
+    }
+
+    async function handleAdminAddUser(e) {
+      e.preventDefault();
+      const displayName = (document.getElementById("adminNewName")?.value || "").trim();
+      const email = (document.getElementById("adminNewEmail")?.value || "").trim();
+      const password = document.getElementById("adminNewPassword")?.value || "";
+      const role = document.getElementById("adminNewRole")?.value || "HOLDER";
+      const subjectId = (document.getElementById("adminNewSubjectId")?.value || "").trim();
+      const btn = document.getElementById("adminAddUserBtn");
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Creating User...";
+      }
+
+      try {
+        const res = await fetch("/api/admin/users", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            displayName,
+            email,
+            password,
+            role,
+            subjectId: role === "HOLDER" && subjectId ? subjectId : undefined
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) return showBanner("error", data.error || "Failed to create user");
+        showBanner("status", "Created " + data.user.role + " user " + data.user.displayName + " (" + data.user.email + ").");
+        document.getElementById("adminAddUserForm")?.reset();
+        toggleAdminSubjectField();
+        await refreshAdminUsers();
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Create User";
+        }
+      }
     }
 
     function switchClerkMode(mode) {
@@ -365,12 +487,9 @@ export function renderSannasaPortalScript(): string {
       const subjectUuid = (document.getElementById("singleSubjectUuid")?.value || "").trim();
       const idCommitment = (document.getElementById("singleIdCommitment")?.value || "").trim();
       const credentialType = document.getElementById("singleCredentialType")?.value || "NATIONAL_EXAM_RESULT";
-      const ephemeralEl = document.getElementById("singleEphemeralId");
-      const verifiedIdentifier = (ephemeralEl?.value || "").trim();
-      if (ephemeralEl) ephemeralEl.value = "";
 
       if (!subjectUuid) {
-        return showBanner("error", "Subject UUID is required.");
+        return showBanner("error", "Please select a registered Holder user.");
       }
 
       const claims = collectSingleClaims();
@@ -389,7 +508,6 @@ export function renderSannasaPortalScript(): string {
             rows: [{
               subjectUuid,
               idCommitment: idCommitment || undefined,
-              verifiedIdentifier: verifiedIdentifier || undefined,
               credentialType,
               claims
             }]
@@ -486,11 +604,14 @@ export function renderSannasaPortalScript(): string {
     function switchRole(nextRole) {
       if (!authenticatedActor) return;
       roleView = resolveRoleView(nextRole);
-      document.getElementById("issuerSection").style.display = roleView === "HOLDER" ? "none" : "block";
-      document.getElementById("holderSection").style.display = roleView === "HOLDER" ? "block" : "none";
-
+      const isAdmin = roleView === "ADMIN";
+      const isHolder = roleView === "HOLDER";
       const isClerk = roleView === "CLERK";
       const isRegistrar = roleView === "REGISTRAR";
+
+      document.getElementById("adminSection").style.display = isAdmin ? "block" : "none";
+      document.getElementById("issuerSection").style.display = (isClerk || isRegistrar) ? "block" : "none";
+      document.getElementById("holderSection").style.display = isHolder ? "block" : "none";
       const clerkWorkspace = document.getElementById("clerkWorkspace");
       const clerkStudioCard = document.getElementById("clerkStudioCard");
       const roleTitle = document.getElementById("issuerRoleTitle");

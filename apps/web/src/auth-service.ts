@@ -740,4 +740,143 @@ export class AuthService {
       subjectId: user.subject_id,
     };
   }
+
+  public async listUsers(): Promise<
+    Array<{
+      id: string;
+      email: string;
+      displayName: string;
+      role: UserRole;
+      institutionId: string | null;
+      subjectId: string | null;
+      status: UserStatus;
+    }>
+  > {
+    const res = await this.db.query<UserRecord>(
+      `SELECT id, email, display_name, role, institution_id, subject_id, status
+       FROM users
+       ORDER BY email ASC`,
+    );
+    return res.rows.map((u) => ({
+      id: u.id,
+      email: u.email,
+      displayName: u.display_name,
+      role: u.role,
+      institutionId: u.institution_id,
+      subjectId: u.subject_id,
+      status: u.status,
+    }));
+  }
+
+  public async listSubjects(): Promise<
+    Array<{
+      subjectId: string;
+      displayName: string;
+      email: string;
+    }>
+  > {
+    const res = await this.db.query<UserRecord>(
+      `SELECT id, email, display_name, subject_id
+       FROM users
+       WHERE role = 'HOLDER' AND status = 'ACTIVE' AND subject_id IS NOT NULL
+       ORDER BY display_name ASC`,
+    );
+    return res.rows.map((u) => ({
+      subjectId: u.subject_id as string,
+      displayName: u.display_name,
+      email: u.email,
+    }));
+  }
+
+  public async subjectExists(subjectId: string): Promise<boolean> {
+    const res = await this.db.query<{ id: string }>(
+      `SELECT id FROM users WHERE subject_id = $1 AND status = 'ACTIVE' LIMIT 1`,
+      [subjectId.trim()],
+    );
+    return res.rows.length > 0;
+  }
+
+  public async createUser(params: {
+    email: string;
+    displayName: string;
+    password: string;
+    role: UserRole;
+    institutionId?: string | null;
+    subjectId?: string | null;
+  }): Promise<{
+    id: string;
+    email: string;
+    displayName: string;
+    role: UserRole;
+    institutionId: string | null;
+    subjectId: string | null;
+    status: UserStatus;
+  }> {
+    const email = String(params.email ?? "").trim().toLowerCase();
+    const displayName = String(params.displayName ?? "").trim();
+    const password = String(params.password ?? "");
+    const role = params.role;
+
+    if (!email || !email.includes("@")) {
+      throw new AuthError(400, "INVALID_EMAIL", "A valid email is required.");
+    }
+    if (!displayName) {
+      throw new AuthError(
+        400,
+        "INVALID_NAME",
+        "Display name is required.",
+      );
+    }
+    if (password.length < 8) {
+      throw new AuthError(
+        400,
+        "WEAK_PASSWORD",
+        "Password must be at least 8 characters.",
+      );
+    }
+    if (!["CLERK", "REGISTRAR", "HOLDER", "ADMIN"].includes(role)) {
+      throw new AuthError(400, "INVALID_ROLE", "Invalid user role.");
+    }
+
+    const existing = await this.db.query<{ id: string }>(
+      `SELECT id FROM users WHERE email = $1 LIMIT 1`,
+      [email],
+    );
+    if (existing.rows.length > 0) {
+      throw new AuthError(
+        409,
+        "USER_EXISTS",
+        "A user with this email already exists.",
+      );
+    }
+
+    const id = crypto.randomUUID();
+    const passwordHash = await hashPassword(password);
+    const institutionId =
+      role === "CLERK" || role === "REGISTRAR"
+        ? (params.institutionId ?? "11111111-1111-4111-8111-111111111111")
+        : null;
+    const subjectId =
+      role === "HOLDER"
+        ? (params.subjectId?.trim() || `subj-${id.slice(0, 8)}`)
+        : null;
+
+    await this.db.query(
+      `INSERT INTO users (
+         id, email, display_name, password_hash, role, institution_id, subject_id, status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE')`,
+      [id, email, displayName, passwordHash, role, institutionId, subjectId],
+    );
+
+    return {
+      id,
+      email,
+      displayName,
+      role,
+      institutionId,
+      subjectId,
+      status: "ACTIVE",
+    };
+  }
 }

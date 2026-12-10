@@ -129,6 +129,17 @@ export class SannasaPortalBackend {
   }) {
     this.governance = new IssuanceGovernanceService();
     this.governance.registerInstitution(this.defaultInstitution);
+    this.governance.registerInstitution({
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Lanka National Credentialing Authority",
+      trustTier: "ACCREDITED",
+      allowedCredentialTypes: [
+        "NATIONAL_EXAM_RESULT",
+        "DEGREE_ATTESTATION",
+        "PROFESSIONAL_LICENSE",
+        "OFFICIAL_CHARTER",
+      ],
+    });
 
     if (options?.sqlClient) {
       this.repo = new PostgresGovernanceRepository(options.sqlClient);
@@ -231,9 +242,10 @@ export class SannasaPortalBackend {
     const { parseCsvBatchRows } =
       await import("../../../packages/core/src/batch-ingestion.js");
     const parsedRows = parseCsvBatchRows(csvText);
+    const institutionId = actor.institutionId || this.defaultInstitution.id;
     const batch = this.orchestrator.draftBatchFromCsv(
       actor,
-      this.defaultInstitution.id,
+      institutionId,
       csvText,
     );
     batch.items.forEach((item, idx) => {
@@ -252,9 +264,10 @@ export class SannasaPortalBackend {
   }
 
   public async draftFromRows(actor: Actor, rows: RawBatchRowInput[]) {
+    const institutionId = actor.institutionId || this.defaultInstitution.id;
     const batch = this.orchestrator.draftBatchFromRows(
       actor,
-      this.defaultInstitution.id,
+      institutionId,
       rows,
     );
     batch.items.forEach((item, idx) => {
@@ -655,6 +668,43 @@ export async function handlePortalApiRequest(
       return true;
     }
 
+    if (method === "GET" && path === "/api/admin/users") {
+      await authenticateAndAuthorize(req, options, ["ADMIN"]);
+      const users = await options!.authService!.listUsers();
+      sendJson(res, 200, { users });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/admin/users") {
+      await authenticateAndAuthorize(req, options, ["ADMIN"]);
+      const body = await readJsonBody(req);
+      const user = await options!.authService!.createUser({
+        email: String(body.email ?? ""),
+        displayName: String(body.displayName ?? ""),
+        password: String(body.password ?? ""),
+        role: body.role as UserRole,
+        institutionId:
+          typeof body.institutionId === "string"
+            ? body.institutionId
+            : undefined,
+        subjectId:
+          typeof body.subjectId === "string" ? body.subjectId : undefined,
+      });
+      sendJson(res, 201, { user });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/subjects") {
+      await authenticateAndAuthorize(req, options, [
+        "CLERK",
+        "REGISTRAR",
+        "ADMIN",
+      ]);
+      const subjects = await options!.authService!.listSubjects();
+      sendJson(res, 200, { subjects });
+      return true;
+    }
+
     const verifyGetMatch = path.match(/^\/api\/verify\/([^/]+)$/);
     if (method === "GET" && verifyGetMatch) {
       const shareToken = url.searchParams.get("share") ?? undefined;
@@ -732,6 +782,18 @@ export async function handlePortalApiRequest(
       ]);
       const body = await readJsonBody(req);
       const rows = (body.rows as RawBatchRowInput[]) ?? [];
+      if (options?.authService) {
+        for (const row of rows) {
+          const sid = String(row.subjectUuid ?? "").trim();
+          if (!sid || !(await options.authService.subjectExists(sid))) {
+            sendJson(res, 400, {
+              code: "SUBJECT_NOT_FOUND",
+              error: `User/Subject "${sid || "(empty)"}" does not exist in the system. Ask an Admin to add the user first.`,
+            });
+            return true;
+          }
+        }
+      }
       const batch = await backend.draftFromRows(actor, rows);
       sendJson(res, 201, { batch });
       return true;

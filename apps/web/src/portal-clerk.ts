@@ -77,29 +77,23 @@ export function renderClerkWorkspaceHtml(): string {
         <div class="split-layout">
           <div class="form-column">
             <fieldset class="form-group-box">
-              <legend>1. Citizen Subject Resolution</legend>
-              <div class="field-row">
-                <label>
-                  Subject UUID
-                  <input
-                    type="text"
-                    id="singleSubjectUuid"
-                    placeholder="e.g., subj-lk-001"
-                    required
-                    oninput="updateSinglePreview()"
-                  />
-                </label>
-                <label>
-                  Verified NIC / Passport (Ephemeral)
-                  <input
-                    type="password"
-                    id="singleEphemeralId"
-                    autocomplete="off"
-                    placeholder="Cleared immediately after commitment"
-                    oninput="updateSinglePreview()"
-                  />
-                </label>
-              </div>
+              <legend>1. Select Registered Holder</legend>
+              <label>
+                Registered User (Holder)
+                <input
+                  type="text"
+                  id="singleSubjectUuid"
+                  list="registeredSubjectsList"
+                  placeholder="Type to search name, email, or subj-lk-001..."
+                  autocomplete="off"
+                  required
+                  oninput="updateSinglePreview()"
+                />
+                <datalist id="registeredSubjectsList"></datalist>
+              </label>
+              <p id="noSubjectsHint" class="muted small" style="display:none;color:var(--accent-maroon);">
+                No registered Holder users found. Ask an Admin to add a Holder user first.
+              </p>
               <label class="tech-only">
                 ID Commitment (Optional &mdash; auto-derived if blank)
                 <input
